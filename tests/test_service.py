@@ -1,0 +1,323 @@
+"""Comprehensive tests for Spam Guard core, domain routers, HMAC/Proxy auth, and HTTP bridge."""
+
+from __future__ import annotations
+
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+from typing import Any
+import unittest
+from unittest.mock import patch
+import urllib.request
+
+from api.index import app as vercel_app
+from core import BlacklistManager, MODEL_PATH, SpamClassifier
+from server import _make_handler
+from service.app import create_app
+from service.config import SERVICE_SLUG
+from service.security import sign_hmac
+from service.services.spam_service import SpamGuardService
+
+
+async def _call_asgi(
+    asgi_app: Any,
+    method: str,
+    path: str,
+    *,
+    query_string: str = "",
+    headers: dict[str, str] | None = None,
+    body: bytes = b"",
+) -> tuple[int, dict[str, str], bytes]:
+    raw_headers = [
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in (headers or {}).items()
+    ]
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": query_string.encode("latin-1"),
+        "headers": raw_headers,
+    }
+    sent: list[dict[str, Any]] = []
+    consumed = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal consumed
+        if not consumed:
+            consumed = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await asgi_app(scope, receive, send)
+    status = sent[0]["status"]
+    resp_headers = {
+        k.decode("latin-1").lower(): v.decode("latin-1")
+        for k, v in sent[0].get("headers", [])
+    }
+    resp_body = b"".join(msg.get("body", b"") for msg in sent[1:])
+    return status, resp_headers, resp_body
+
+
+class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp_dir = Path(self._tmp.name)
+        bl = BlacklistManager(
+            json_path=tmp_dir / "blacklist.json",
+            txt_path=tmp_dir / "blacklist.txt",
+        )
+        clf = SpamClassifier(model_path=MODEL_PATH, blacklist=bl)
+        self.svc = SpamGuardService(classifier=clf)
+        self.app = create_app()
+        self.secret = "test_spam_guard_secret"
+
+        self._patches = [
+            patch("service.routes.health.get_spam_service", return_value=self.svc),
+            patch("service.routes.v1.get_spam_service", return_value=self.svc),
+            patch("service.routes.classify.get_spam_service", return_value=self.svc),
+            patch("service.routes.blacklist.get_spam_service", return_value=self.svc),
+            patch.dict(os.environ, {"SHARED_SECRET": self.secret}),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp.cleanup()
+
+    async def test_health_endpoint_direct_and_vercel_alias(self) -> None:
+        for path, qs in [("/health", ""), ("/api", "route=health")]:
+            with self.subTest(path=path, qs=qs):
+                status, _, body = await _call_asgi(
+                    self.app, "GET", path, query_string=qs
+                )
+                self.assertEqual(status, 200)
+                data = json.loads(body)
+                self.assertEqual(data["status"], "healthy")
+                self.assertEqual(data["service"], SERVICE_SLUG)
+                self.assertIn("EMBED_PROXY", data["capabilities"])
+                self.assertIn("FORM_API", data["capabilities"])
+                self.assertIn("timestamp", data)
+
+    async def test_v1_execute_hmac_and_actions(self) -> None:
+        payload = json.dumps(
+            {
+                "action": "classify",
+                "input": {
+                    "sender": "scammer@0-mail.com",
+                    "subject": "URGENT: Account Suspended",
+                    "body": "Click here immediately to verify your password and OTP.",
+                    "autoBlacklist": True,
+                },
+            }
+        ).encode("utf-8")
+
+        # Missing signature -> 401
+        status, _, body = await _call_asgi(self.app, "POST", "/v1/execute", body=payload)
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body)["message"], "Invalid X-VietOps-Signature")
+
+        # Valid signature -> 200
+        ts = str(int(time.time()))
+        sig = sign_hmac(payload, ts, secret=self.secret)
+        headers = {"x-vietops-timestamp": ts, "x-vietops-signature": sig}
+
+        status, _, body = await _call_asgi(
+            self.app, "POST", "/v1/execute", headers=headers, body=payload
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["status"], "ok")
+        self.assertTrue(data["signatureVerified"])
+        self.assertTrue(data["output"]["is_spam"])
+        self.assertTrue(data["output"]["blacklisted_email"])
+
+        # Also works via Vercel alias ?route=execute
+        ham_payload = json.dumps(
+            {
+                "action": "classify",
+                "input": {
+                    "sender": "minh.nguyen@gmail.com",
+                    "subject": "Báo cáo tuần",
+                    "body": "Chào anh, em gửi báo cáo tiến độ tuần này ạ.",
+                    "autoBlacklist": True,
+                },
+            }
+        ).encode("utf-8")
+        ham_sig = sign_hmac(ham_payload, ts, secret=self.secret)
+        status, _, body = await _call_asgi(
+            self.app,
+            "POST",
+            "/api",
+            query_string="route=execute",
+            headers={"x-vietops-timestamp": ts, "x-vietops-signature": ham_sig},
+            body=ham_payload,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["output"]["is_spam"])
+
+    async def test_ui_api_classify_demo_stats_and_blacklist_crud(self) -> None:
+        # Classify
+        req = json.dumps(
+            {
+                "sender": "winner@free-lottery-prize.xyz",
+                "subject": "Congratulations! You won 1,000,000 USD",
+                "body": "Claim your cash prize now!",
+                "autoBlacklist": False,
+            }
+        ).encode("utf-8")
+        status, _, body = await _call_asgi(self.app, "POST", "/ui/api/classify", body=req)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["data"]["is_spam"])
+
+        # Demo
+        status, _, body = await _call_asgi(
+            self.app, "POST", "/ui/api/demo", body=b'{"autoBlacklist": false}'
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)["data"]), 5)
+
+        # Stats
+        status, _, body = await _call_asgi(self.app, "GET", "/ui/api/stats")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["data"]["modelReady"])
+
+        # Blacklist add email & list & remove
+        status, _, body = await _call_asgi(
+            self.app,
+            "POST",
+            "/ui/api/blacklist",
+            body=json.dumps({"value": "bad@evil.test", "reason": "Test block"}).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["data"]["created"])
+
+        # Public provider domain rejected
+        status, _, _ = await _call_asgi(
+            self.app,
+            "POST",
+            "/ui/api/blacklist",
+            body=json.dumps({"value": "gmail.com"}).encode(),
+        )
+        self.assertEqual(status, 400)
+
+        # Search blacklist
+        status, _, body = await _call_asgi(
+            self.app, "GET", "/ui/api/blacklist", query_string="q=evil.test&kind=email"
+        )
+        self.assertEqual(status, 200)
+        entries = json.loads(body)["data"]["entries"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["value"], "bad@evil.test")
+
+        # Delete blacklist
+        status, _, body = await _call_asgi(
+            self.app,
+            "DELETE",
+            "/ui/api/blacklist",
+            body=json.dumps({"value": "bad@evil.test"}).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["data"]["removed"])
+
+    async def test_oauth_routes(self) -> None:
+        # Missing code -> 400
+        status, _, _ = await _call_asgi(
+            self.app, "POST", "/ui/api/oauth-exchange", body=b"{}"
+        )
+        self.assertEqual(status, 400)
+
+        status, _, _ = await _call_asgi(self.app, "GET", "/ui/oauth/callback")
+        self.assertEqual(status, 400)
+
+        fake_profile = {
+            "userInfo": {"email": "dev@vietops.com", "name": "Dev"},
+            "tokenMeta": {"token_type": "Bearer", "expires_in": 3600},
+        }
+        with patch(
+            "service.routes.oauth.exchange_oauth_code_for_profile",
+            return_value=fake_profile,
+        ):
+            status, _, body = await _call_asgi(
+                self.app,
+                "POST",
+                "/ui/api/oauth-exchange",
+                body=json.dumps({"code": "abc123"}).encode(),
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["userInfo"]["email"], "dev@vietops.com")
+
+            status, headers, body = await _call_asgi(
+                self.app, "GET", "/ui/oauth/callback", query_string="code=abc123"
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("text/html", headers["content-type"])
+            self.assertIn(b"OAuth2 Verified", body)
+
+    async def test_ui_page_theme_proxy_badge_and_xss_escaping(self) -> None:
+        ts = str(int(time.time()))
+        sig_payload = f"{SERVICE_SLUG}.u-42.alice@vietops.com"
+        proxy_sig = sign_hmac(sig_payload, ts, secret=self.secret)
+
+        status, headers, body = await _call_asgi(
+            self.app,
+            "GET",
+            "/ui",
+            query_string="theme=dark",
+            headers={
+                "x-lang": "en",
+                "x-vietops-tool-slug": SERVICE_SLUG,
+                "x-vietops-user-id": "u-42",
+                "x-vietops-user-email": "alice@vietops.com",
+                "x-vietops-user-name": "%3Cscript%3EAlice%3C/script%3E",
+                "x-vietops-user-role": "ADMIN",
+                "x-vietops-timestamp": ts,
+                "x-vietops-proxy-signature": proxy_sig,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["content-type"])
+        html_str = body.decode("utf-8")
+        self.assertIn('data-theme="dark"', html_str)
+        self.assertIn("✓ HMAC Proxy Verified", html_str)
+        self.assertNotIn("<script>Alice</script>", html_str)
+        self.assertIn("&lt;script&gt;Alice&lt;/script&gt;", html_str)
+
+    async def test_404_and_405_allow_header(self) -> None:
+        status, _, _ = await _call_asgi(self.app, "GET", "/nonexistent")
+        self.assertEqual(status, 404)
+
+        status, headers, _ = await _call_asgi(self.app, "PUT", "/ui/api/blacklist")
+        self.assertEqual(status, 405)
+        self.assertEqual(headers["allow"], "DELETE, GET, POST")
+
+    def test_local_http_server_bridge_and_vercel_entrypoint(self) -> None:
+        self.assertIsNotNone(vercel_app)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(self.app))
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data["status"], "healthy")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/ui", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn(b"Spam Guard", resp.read())
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
