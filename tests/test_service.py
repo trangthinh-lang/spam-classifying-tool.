@@ -1,4 +1,4 @@
-"""Comprehensive tests for Spam Guard core, domain routers, HMAC/Proxy auth, and HTTP bridge."""
+"""Comprehensive tests for Spam Guard core, domain routers, VietOps HMAC/Proxy auth, and HTTP bridge."""
 
 from __future__ import annotations
 
@@ -77,24 +77,28 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
         clf = SpamClassifier(model_path=MODEL_PATH, blacklist=bl)
         self.svc = SpamGuardService(classifier=clf)
         self.app = create_app()
-        self.secret = "test_spam_guard_secret"
+        self.secret = "vhmac_test_spam_guard_secret"
 
         self._patches = [
-            patch("service.routes.health.get_spam_service", return_value=self.svc),
             patch("service.routes.v1.get_spam_service", return_value=self.svc),
             patch("service.routes.classify.get_spam_service", return_value=self.svc),
             patch("service.routes.blacklist.get_spam_service", return_value=self.svc),
-            patch.dict(os.environ, {"SHARED_SECRET": self.secret}),
+            patch.dict(os.environ, {}, clear=False),
         ]
         for p in self._patches:
             p.start()
+        os.environ.pop("VIETOPS_SHARED_SECRET", None)
+        os.environ.pop("SHARED_SECRET", None)
+        os.environ.pop("ALLOW_DIRECT_UI_API", None)
+        os.environ.pop("ALLOW_PUBLIC_HEALTH", None)
 
     def tearDown(self) -> None:
         for p in reversed(self._patches):
             p.stop()
         self._tmp.cleanup()
 
-    async def test_health_endpoint_direct_and_vercel_alias(self) -> None:
+    async def test_health_dev_mode_and_missing_secret_returns_503(self) -> None:
+        # Local dev without secret and without health headers -> 200
         for path, qs in [("/health", ""), ("/api", "route=health")]:
             with self.subTest(path=path, qs=qs):
                 status, headers, body = await _call_asgi(
@@ -110,32 +114,74 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("EMBED_PROXY", data["capabilities"])
                 self.assertIn("FORM_API", data["capabilities"])
                 self.assertIn("EXTERNAL_OAUTH", data["capabilities"])
-                self.assertIn("timestamp", data)
 
-    async def test_health_strict_hmac_when_vietops_secret_configured(self) -> None:
-        prod_secret = "vhmac_prod_secret"
-        with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": prod_secret}):
-            # Unsigned health check rejected in production mode
-            status, _, _ = await _call_asgi(self.app, "GET", "/health")
+        # VietOps Hub sends health-check headers when secret is missing -> 503 (not misleading 401!)
+        status, _, body = await _call_asgi(
+            self.app,
+            "GET",
+            "/health",
+            headers={
+                "x-vietops-health-check": "1",
+                "x-vietops-timestamp": str(int(time.time())),
+                "x-vietops-signature": "sha256=deadbeef",
+            },
+        )
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["reason"], "missing_shared_secret")
+
+    async def test_health_strict_hmac_seconds_millis_and_trimmed_secret(self) -> None:
+        with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": f"  {self.secret}\n"}):
+            # Unsigned health check -> 401 with diagnostic reason
+            status, _, body = await _call_asgi(self.app, "GET", "/health")
             self.assertEqual(status, 401)
+            self.assertEqual(json.loads(body)["reason"], "missing_health_check_header")
 
-            # Signed health check passes
-            ts = str(int(time.time()))
-            sig = sign_hmac("health", ts, secret=prod_secret)
+            # Wrong signature -> 401 signature_mismatch
+            ts_sec = str(int(time.time()))
+            status, _, body = await _call_asgi(
+                self.app,
+                "GET",
+                "/health",
+                headers={
+                    "x-vietops-health-check": "1",
+                    "x-vietops-timestamp": ts_sec,
+                    "x-vietops-signature": "sha256=0000",
+                },
+            )
+            self.assertEqual(status, 401)
+            self.assertEqual(json.loads(body)["reason"], "signature_mismatch")
+
+            # Valid signature (unix seconds + uppercase hex) -> 200
+            sig_sec = sign_hmac("health", ts_sec, self.secret).upper()
             status, headers, body = await _call_asgi(
                 self.app,
                 "GET",
                 "/health",
                 headers={
                     "x-vietops-health-check": "1",
-                    "x-vietops-timestamp": ts,
-                    "x-vietops-signature": sig,
+                    "x-vietops-timestamp": ts_sec,
+                    "x-vietops-signature": sig_sec,
                     "x-lang": "en",
                 },
             )
             self.assertEqual(status, 200)
             self.assertEqual(headers["content-language"], "en")
             self.assertEqual(json.loads(body)["status"], "healthy")
+
+            # Valid signature (unix milliseconds) -> 200
+            ts_ms = str(int(time.time() * 1000))
+            sig_ms = sign_hmac("health", ts_ms, self.secret)
+            status, _, _ = await _call_asgi(
+                self.app,
+                "GET",
+                "/health",
+                headers={
+                    "x-vietops-health-check": "1",
+                    "x-vietops-timestamp": ts_ms,
+                    "x-vietops-signature": sig_ms,
+                },
+            )
+            self.assertEqual(status, 200)
 
     async def test_v1_execute_hmac_and_actions(self) -> None:
         payload = json.dumps(
@@ -155,62 +201,67 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
             }
         ).encode("utf-8")
 
-        # Missing signature -> 401
-        status, headers, body = await _call_asgi(
-            self.app, "POST", "/v1/execute", body=payload
-        )
-        self.assertEqual(status, 401)
-        self.assertEqual(headers["server"], "VIETOPS Server")
-        self.assertEqual(json.loads(body)["message"], "Invalid X-VietOps-Signature")
+        # Missing env secret -> 503
+        status, _, body = await _call_asgi(self.app, "POST", "/v1/execute", body=payload)
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["reason"], "missing_shared_secret")
 
-        # Valid signature -> 200 with summary, requestId, and lang from context
-        ts = str(int(time.time()))
-        sig = sign_hmac(payload, ts, secret=self.secret)
-        headers = {"x-vietops-timestamp": ts, "x-vietops-signature": sig}
+        with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": self.secret}):
+            # Missing signature -> 401
+            status, headers, body = await _call_asgi(
+                self.app, "POST", "/v1/execute", body=payload
+            )
+            self.assertEqual(status, 401)
+            self.assertEqual(headers["server"], "VIETOPS Server")
+            self.assertEqual(json.loads(body)["message"], "Invalid X-VietOps-Signature")
 
-        status, resp_headers, body = await _call_asgi(
-            self.app, "POST", "/v1/execute", headers=headers, body=payload
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(resp_headers["content-language"], "en")
-        data = json.loads(body)
-        self.assertEqual(data["status"], "ok")
-        self.assertEqual(data["requestId"], "vops_req_999")
-        self.assertEqual(data["lang"], "en")
-        self.assertIn("SPAM detected", data["summary"])
-        self.assertTrue(data["signatureVerified"])
-        self.assertTrue(data["output"]["is_spam"])
-        self.assertTrue(data["output"]["blacklisted_email"])
+            # Valid signature -> 200 with summary, requestId, and lang from context
+            ts = str(int(time.time()))
+            sig = sign_hmac(payload, ts, self.secret)
+            req_headers = {"x-vietops-timestamp": ts, "x-vietops-signature": sig}
 
-        # Also works via Vercel alias ?route=execute
-        ham_payload = json.dumps(
-            {
-                "action": "classify",
-                "input": {
-                    "sender": "minh.nguyen@gmail.com",
-                    "subject": "Báo cáo tuần",
-                    "body": "Chào anh, em gửi báo cáo tiến độ tuần này ạ.",
-                    "autoBlacklist": True,
-                },
-            }
-        ).encode("utf-8")
-        ham_sig = sign_hmac(ham_payload, ts, secret=self.secret)
-        status, _, body = await _call_asgi(
-            self.app,
-            "POST",
-            "/api",
-            query_string="route=execute",
-            headers={"x-vietops-timestamp": ts, "x-vietops-signature": ham_sig},
-            body=ham_payload,
-        )
-        self.assertEqual(status, 200)
-        ham_data = json.loads(body)
-        self.assertFalse(ham_data["output"]["is_spam"])
-        self.assertIn("Tin nhắn an toàn", ham_data["summary"])
+            status, resp_headers, body = await _call_asgi(
+                self.app, "POST", "/v1/execute", headers=req_headers, body=payload
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(resp_headers["content-language"], "en")
+            data = json.loads(body)
+            self.assertEqual(data["status"], "ok")
+            self.assertEqual(data["requestId"], "vops_req_999")
+            self.assertEqual(data["lang"], "en")
+            self.assertIn("SPAM detected", data["summary"])
+            self.assertTrue(data["signatureVerified"])
+            self.assertTrue(data["output"]["is_spam"])
+            self.assertTrue(data["output"]["blacklisted_email"])
+
+            # Alias action="check" & generic input keys ("email", "text") via Vercel alias
+            ham_payload = json.dumps(
+                {
+                    "action": "check",
+                    "input": {
+                        "email": "minh.nguyen@gmail.com",
+                        "title": "Báo cáo tuần",
+                        "text": "Chào anh, em gửi báo cáo tiến độ tuần này ạ.",
+                        "autoBlacklist": True,
+                    },
+                }
+            ).encode("utf-8")
+            ham_sig = sign_hmac(ham_payload, ts, self.secret)
+            status, _, body = await _call_asgi(
+                self.app,
+                "POST",
+                "/api",
+                query_string="route=execute",
+                headers={"x-vietops-timestamp": ts, "x-vietops-signature": ham_sig},
+                body=ham_payload,
+            )
+            self.assertEqual(status, 200)
+            ham_data = json.loads(body)
+            self.assertFalse(ham_data["output"]["is_spam"])
+            self.assertIn("Tin nhắn an toàn", ham_data["summary"])
 
     async def test_ui_api_enforces_embed_proxy_in_production(self) -> None:
-        prod_secret = "vhmac_prod_proxy_secret"
-        with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": prod_secret}):
+        with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": self.secret}):
             # Direct call without proxy signature -> 401
             status, headers, _ = await _call_asgi(self.app, "GET", "/ui/api/session")
             self.assertEqual(status, 401)
@@ -218,9 +269,7 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
 
             # Valid Embed Proxy headers -> 200
             ts = str(int(time.time()))
-            sig = sign_hmac(
-                f"{SERVICE_SLUG}.u-7.dev@vietops.com", ts, secret=prod_secret
-            )
+            sig = sign_hmac(f"{SERVICE_SLUG}.u-7.dev@vietops.com", ts, self.secret)
             proxy_headers = {
                 "x-vietops-proxy": "1",
                 "x-vietops-tool-slug": SERVICE_SLUG,
@@ -242,7 +291,7 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["user"]["name"], "VietOps Dev")
 
     async def test_ui_api_classify_demo_stats_and_blacklist_crud(self) -> None:
-        # Classify
+        # Local dev Direct Mode (no secret configured)
         req = json.dumps(
             {
                 "sender": "winner@free-lottery-prize.xyz",
@@ -255,19 +304,16 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["data"]["is_spam"])
 
-        # Demo
         status, _, body = await _call_asgi(
             self.app, "POST", "/ui/api/demo", body=b'{"autoBlacklist": false}'
         )
         self.assertEqual(status, 200)
         self.assertEqual(len(json.loads(body)["data"]), 5)
 
-        # Stats
         status, _, body = await _call_asgi(self.app, "GET", "/ui/api/stats")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["data"]["modelReady"])
 
-        # Blacklist add email & list & remove
         status, _, body = await _call_asgi(
             self.app,
             "POST",
@@ -277,7 +323,6 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["data"]["created"])
 
-        # Public provider domain rejected
         status, _, _ = await _call_asgi(
             self.app,
             "POST",
@@ -286,7 +331,6 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 400)
 
-        # Search blacklist
         status, _, body = await _call_asgi(
             self.app, "GET", "/ui/api/blacklist", query_string="q=evil.test&kind=email"
         )
@@ -295,7 +339,6 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["value"], "bad@evil.test")
 
-        # Delete blacklist
         status, _, body = await _call_asgi(
             self.app,
             "DELETE",
@@ -306,7 +349,6 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(body)["data"]["removed"])
 
     async def test_oauth_routes(self) -> None:
-        # Missing code -> 400
         status, _, _ = await _call_asgi(
             self.app, "POST", "/ui/api/oauth-exchange", body=b"{}"
         )
@@ -342,33 +384,35 @@ class SpamGuardRouterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b"OAuth2 Verified", body)
 
     async def test_ui_page_theme_proxy_badge_and_xss_escaping(self) -> None:
-        ts = str(int(time.time()))
-        sig_payload = f"{SERVICE_SLUG}.u-42.alice@vietops.com"
-        proxy_sig = sign_hmac(sig_payload, ts, secret=self.secret)
+        with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": self.secret}):
+            ts = str(int(time.time()))
+            sig_payload = f"{SERVICE_SLUG}.u-42.alice@vietops.com"
+            proxy_sig = sign_hmac(sig_payload, ts, self.secret)
 
-        status, headers, body = await _call_asgi(
-            self.app,
-            "GET",
-            "/ui",
-            query_string="theme=dark",
-            headers={
-                "x-lang": "en",
-                "x-vietops-tool-slug": SERVICE_SLUG,
-                "x-vietops-user-id": "u-42",
-                "x-vietops-user-email": "alice@vietops.com",
-                "x-vietops-user-name": "%3Cscript%3EAlice%3C/script%3E",
-                "x-vietops-user-role": "ADMIN",
-                "x-vietops-timestamp": ts,
-                "x-vietops-proxy-signature": proxy_sig,
-            },
-        )
-        self.assertEqual(status, 200)
-        self.assertIn("text/html", headers["content-type"])
-        html_str = body.decode("utf-8")
-        self.assertIn('data-theme="dark"', html_str)
-        self.assertIn("✓ HMAC Proxy Verified", html_str)
-        self.assertNotIn("<script>Alice</script>", html_str)
-        self.assertIn("&lt;script&gt;Alice&lt;/script&gt;", html_str)
+            status, headers, body = await _call_asgi(
+                self.app,
+                "GET",
+                "/ui",
+                query_string="theme=dark",
+                headers={
+                    "x-lang": "en",
+                    "x-vietops-proxy": "1",
+                    "x-vietops-tool-slug": SERVICE_SLUG,
+                    "x-vietops-user-id": "u-42",
+                    "x-vietops-user-email": "alice@vietops.com",
+                    "x-vietops-user-name": "%3Cscript%3EAlice%3C/script%3E",
+                    "x-vietops-user-role": "ADMIN",
+                    "x-vietops-timestamp": ts,
+                    "x-vietops-proxy-signature": proxy_sig,
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("text/html", headers["content-type"])
+            html_str = body.decode("utf-8")
+            self.assertIn('data-theme="dark"', html_str)
+            self.assertIn("✓ HMAC Proxy Verified", html_str)
+            self.assertNotIn("<script>Alice</script>", html_str)
+            self.assertIn("&lt;script&gt;Alice&lt;/script&gt;", html_str)
 
     async def test_404_and_405_allow_header(self) -> None:
         status, _, _ = await _call_asgi(self.app, "GET", "/nonexistent")

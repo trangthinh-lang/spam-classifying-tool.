@@ -1,24 +1,32 @@
-"""Thread-safe application service wrapping SpamClassifier and BlacklistManager."""
+"""Thread-safe application service lazily wrapping SpamClassifier and BlacklistManager."""
 
 from __future__ import annotations
 
 from dataclasses import asdict
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from core import DEMO_SAMPLES, SpamClassifier
+from core.constants import DEMO_SAMPLES
+
+if TYPE_CHECKING:
+    from core.classifier import SpamClassifier
 
 
 class SpamGuardService:
     """Orchestrates classification, demo runs, stats, and blacklist operations."""
 
     def __init__(self, classifier: SpamClassifier | None = None) -> None:
-        self._classifier = classifier if classifier is not None else SpamClassifier()
+        self._classifier: SpamClassifier | None = classifier
         self._lock = threading.RLock()
 
     @property
     def classifier(self) -> SpamClassifier:
-        return self._classifier
+        with self._lock:
+            if self._classifier is None:
+                from core.classifier import SpamClassifier
+
+                self._classifier = SpamClassifier()
+            return self._classifier
 
     def classify_message(
         self,
@@ -34,7 +42,7 @@ class SpamGuardService:
         if not clean_sender and not clean_subject and not clean_body:
             raise ValueError("Cần nhập ít nhất email người gửi, tiêu đề hoặc nội dung.")
         with self._lock:
-            result = self._classifier.classify(
+            result = self.classifier.classify(
                 sender=clean_sender,
                 subject=clean_subject,
                 body=clean_body,
@@ -77,7 +85,7 @@ class SpamGuardService:
         limit: int = 50,
     ) -> dict[str, Any]:
         with self._lock:
-            bl = self._classifier.blacklist
+            bl = self.classifier.blacklist
             entries = bl.list_entries(kind=kind, query=query, limit=limit)
             return {
                 "totalEmails": len(bl.emails),
@@ -93,7 +101,7 @@ class SpamGuardService:
         if not clean:
             raise ValueError("Vui lòng nhập email hoặc tên miền cần thêm.")
         with self._lock:
-            bl = self._classifier.blacklist
+            bl = self.classifier.blacklist
             if "@" in clean:
                 added = bl.add_email(clean, reason or "Manual add", 1.0, source)
                 kind = "email"
@@ -117,7 +125,7 @@ class SpamGuardService:
         if not clean:
             raise ValueError("Vui lòng nhập email hoặc tên miền cần xóa.")
         with self._lock:
-            bl = self._classifier.blacklist
+            bl = self.classifier.blacklist
             removed = bl.remove(clean)
             return {
                 "value": clean.lower(),
@@ -128,21 +136,20 @@ class SpamGuardService:
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock:
-            if not self._classifier.is_ready:
-                self._classifier.load()
-            bl = self._classifier.blacklist
+            clf = self.classifier
+            if not clf.is_ready:
+                clf.load()
+            bl = clf.blacklist
             return {
-                "modelReady": self._classifier.is_ready,
-                "threshold": self._classifier.threshold,
-                "suspiciousDomainsCount": len(self._classifier.suspicious_domains),
-                "trustedProvidersCount": len(
-                    self._classifier.trusted_provider_domains
-                ),
+                "modelReady": clf.is_ready,
+                "threshold": clf.threshold,
+                "suspiciousDomainsCount": len(clf.suspicious_domains),
+                "trustedProvidersCount": len(clf.trusted_provider_domains),
                 "blacklist": {
                     "emails": len(bl.emails),
                     "domains": len(bl.domains),
                 },
-                "metrics": self._classifier.metrics,
+                "metrics": clf.metrics,
             }
 
 

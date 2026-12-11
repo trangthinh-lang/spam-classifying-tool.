@@ -101,13 +101,28 @@ async def execute_action(ctx: RequestContext) -> None:
 
     svc = get_spam_service()
     try:
-        if action == "classify":
+        if action in ("classify", "check", "spam_check"):
+            sender = (
+                input_data.get("sender")
+                or input_data.get("email")
+                or input_data.get("from")
+                or ""
+            )
+            subject = input_data.get("subject") or input_data.get("title") or ""
+            msg_body = (
+                input_data.get("body")
+                or input_data.get("text")
+                or input_data.get("content")
+                or input_data.get("message")
+                or ""
+            )
             output: Any = svc.classify_message(
-                sender=str(input_data.get("sender", "")),
-                subject=str(input_data.get("subject", "")),
-                body=str(input_data.get("body", "")),
+                sender=str(sender),
+                subject=str(subject),
+                body=str(msg_body),
                 auto_blacklist=bool(input_data.get("autoBlacklist", True)),
             )
+            canonical_action = "classify"
         elif action == "batch_classify":
             output = svc.batch_classify(
                 input_data.get("messages", []),
@@ -130,6 +145,7 @@ async def execute_action(ctx: RequestContext) -> None:
         elif action == "stats":
             output = svc.get_stats()
         else:
+            canonical_action = action
             msg = (
                 "Unsupported action. Use one of: classify, batch_classify, "
                 "blacklist_list, blacklist_add, blacklist_remove, stats."
@@ -152,7 +168,11 @@ async def execute_action(ctx: RequestContext) -> None:
             200,
             {
                 "status": "ok",
-                "summary": _summarize(action, output, ctx.language),
+                "summary": _summarize(
+                    canonical_action if action in ("classify", "check", "spam_check") else action,
+                    output,
+                    ctx.language,
+                ),
                 "action": action,
                 "signatureVerified": bool(ctx.state.get("signature_verified")),
                 "output": output,
