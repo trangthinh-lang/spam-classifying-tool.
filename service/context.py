@@ -62,6 +62,10 @@ class RequestContext:
         values = self.query.get(name)
         return values[0] if values else default
 
+    def update_from_payload(self, payload: dict[str, Any]) -> None:
+        self.request_id = request_id_for(self.headers, payload)
+        self.language = language_for(self.headers, payload)
+
     async def read_raw_body(self) -> bytes | None:
         if self._body_loaded:
             return self._raw_body

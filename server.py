@@ -59,7 +59,9 @@ def _make_handler(asgi_app: Any) -> type[BaseHTTPRequestHandler]:
             asyncio.run(asgi_app(scope, receive, send))
 
             payload = b"".join(response_chunks)
-            self.send_response(status_code)
+            self.log_request(status_code)
+            self.send_response_only(status_code)
+            self.send_header("Date", self.date_time_string())
             has_length = False
             for key, value in response_headers:
                 k_str = key.decode("latin-1")

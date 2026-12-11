@@ -21,7 +21,7 @@ HUB_PUBLIC_API_URL = os.environ.get(
     "HUB_PUBLIC_API_URL", "https://api.vietops.com"
 ).rstrip("/")
 HUB_INTERNAL_API_URL = os.environ.get(
-    "HUB_INTERNAL_API_URL", "http://supertools-api:4000"
+    "HUB_INTERNAL_API_URL", HUB_PUBLIC_API_URL
 ).rstrip("/")
 
 OAUTH_CLIENT_ID = os.environ.get("OAUTH_CLIENT_ID", "vops_client_spam_guard")
@@ -30,12 +30,25 @@ OAUTH_CLIENT_SECRET = os.environ.get(
 )
 
 
+def is_production_secret_configured() -> bool:
+    """Return True when a real VietOps shared secret is explicitly configured."""
+    return bool(os.environ.get("VIETOPS_SHARED_SECRET"))
+
+
 def get_shared_secret() -> str:
     return (
         os.environ.get("VIETOPS_SHARED_SECRET")
         or os.environ.get("SHARED_SECRET")
         or DEFAULT_SHARED_SECRET
     )
+
+
+def allow_direct_ui_api() -> bool:
+    return os.environ.get("ALLOW_DIRECT_UI_API", "").lower() in ("1", "true", "yes")
+
+
+def allow_public_health() -> bool:
+    return os.environ.get("ALLOW_PUBLIC_HEALTH", "").lower() in ("1", "true", "yes")
 
 
 def oauth_redirect_uri(slug: str | None = None) -> str:

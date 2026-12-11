@@ -1,4 +1,4 @@
-"""Shared ASGI request/response helpers (zero external dependencies)."""
+"""Shared ASGI request/response helpers enforcing VietOps HTTP headers."""
 
 from __future__ import annotations
 
@@ -8,6 +8,13 @@ import secrets
 from typing import Any
 
 from service.config import MAX_BODY_BYTES
+
+# Mandatory VietOps SuperTools headers on all API/UI responses
+_VIETOPS_BASE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"server", b"VIETOPS Server"),
+    (b"x-powered-by", b"ASP.NET"),
+    (b"x-content-type-options", b"nosniff"),
+)
 
 
 def iso_utc_now() -> str:
@@ -48,7 +55,11 @@ async def read_request_body(
             await send_json(
                 send,
                 400,
-                {"status": "error", "message": "Invalid Content-Length header."},
+                {
+                    "status": "error",
+                    "summary": "Invalid Content-Length header.",
+                    "message": "Invalid Content-Length header.",
+                },
                 language,
             )
             return None
@@ -56,7 +67,11 @@ async def read_request_body(
             await send_json(
                 send,
                 400,
-                {"status": "error", "message": "Invalid Content-Length header."},
+                {
+                    "status": "error",
+                    "summary": "Invalid Content-Length header.",
+                    "message": "Invalid Content-Length header.",
+                },
                 language,
             )
             return None
@@ -64,7 +79,11 @@ async def read_request_body(
             await send_json(
                 send,
                 413,
-                {"status": "error", "message": "Request body exceeds 2 MB limit."},
+                {
+                    "status": "error",
+                    "summary": "Request body exceeds 2 MB limit.",
+                    "message": "Request body exceeds 2 MB limit.",
+                },
                 language,
             )
             return None
@@ -76,7 +95,11 @@ async def read_request_body(
         await send_json(
             send,
             413,
-            {"status": "error", "message": "Request body exceeds 2 MB limit."},
+            {
+                "status": "error",
+                "summary": "Request body exceeds 2 MB limit.",
+                "message": "Request body exceeds 2 MB limit.",
+            },
             language,
         )
         return None
@@ -96,7 +119,11 @@ async def parse_json_object(
         await send_json(
             send,
             400,
-            {"status": "error", "message": "Request body must be valid JSON."},
+            {
+                "status": "error",
+                "summary": "Request body must be valid JSON.",
+                "message": "Request body must be valid JSON.",
+            },
             language,
         )
         return None
@@ -104,7 +131,11 @@ async def parse_json_object(
         await send_json(
             send,
             400,
-            {"status": "error", "message": "JSON body must be an object."},
+            {
+                "status": "error",
+                "summary": "JSON body must be an object.",
+                "message": "JSON body must be an object.",
+            },
             language,
         )
         return None
@@ -121,10 +152,10 @@ async def send_json(
 ) -> None:
     encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
     response_headers = [
+        *_VIETOPS_BASE_HEADERS,
         (b"content-type", b"application/json; charset=utf-8"),
         (b"content-language", language.encode("ascii")),
         (b"content-length", str(len(encoded)).encode("ascii")),
-        (b"x-content-type-options", b"nosniff"),
     ]
     response_headers.extend(extra_headers)
     await send(
@@ -147,10 +178,10 @@ async def send_html(
 ) -> None:
     encoded = html_text.encode("utf-8")
     response_headers = [
+        *_VIETOPS_BASE_HEADERS,
         (b"content-type", b"text/html; charset=utf-8"),
         (b"content-language", language.encode("ascii")),
         (b"content-length", str(len(encoded)).encode("ascii")),
-        (b"x-content-type-options", b"nosniff"),
     ]
     response_headers.extend(extra_headers)
     await send(
@@ -173,6 +204,7 @@ async def send_text(
 ) -> None:
     encoded = text.encode("utf-8")
     response_headers = [
+        *_VIETOPS_BASE_HEADERS,
         (b"content-type", b"text/plain; charset=utf-8"),
         (b"content-language", language.encode("ascii")),
         (b"content-length", str(len(encoded)).encode("ascii")),
@@ -188,11 +220,16 @@ async def send_text(
     await send({"type": "http.response.body", "body": encoded})
 
 
-def language_for(headers: dict[str, str]) -> str:
+def language_for(
+    headers: dict[str, str], request_data: dict[str, Any] | None = None
+) -> str:
+    context = request_data.get("context") if isinstance(request_data, dict) else None
+    context_lang = context.get("lang") if isinstance(context, dict) else None
     requested = (
         headers.get("x-lang")
         or headers.get("x-language")
         or headers.get("accept-language")
+        or context_lang
         or "vi"
     )
     return (
@@ -202,8 +239,14 @@ def language_for(headers: dict[str, str]) -> str:
     )
 
 
-def request_id_for(headers: dict[str, str]) -> str:
+def request_id_for(
+    headers: dict[str, str], request_data: dict[str, Any] | None = None
+) -> str:
     req_id = headers.get("x-vietops-request-id", "")
+    if not req_id and isinstance(request_data, dict):
+        context = request_data.get("context")
+        if isinstance(context, dict):
+            req_id = str(context.get("requestId") or "")
     if req_id and len(req_id) <= 128:
         return req_id
     return "vops_" + secrets.token_hex(8)

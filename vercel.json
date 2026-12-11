@@ -6,6 +6,8 @@
     { "source": "/ui", "destination": "/api?route=ui" },
     { "source": "/ui/", "destination": "/api?route=ui" },
     { "source": "/ui/oauth/callback", "destination": "/api?route=ui-oauth-callback" },
+    { "source": "/oauth/callback", "destination": "/api?route=oauth-callback" },
+    { "source": "/ui/api/session", "destination": "/api?route=ui-session" },
     { "source": "/ui/api/classify", "destination": "/api?route=ui-classify" },
     { "source": "/ui/api/demo", "destination": "/api?route=ui-demo" },
     { "source": "/ui/api/stats", "destination": "/api?route=ui-stats" },

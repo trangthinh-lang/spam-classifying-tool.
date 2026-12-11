@@ -58,18 +58,25 @@ def _get_json(
 
 
 def exchange_oauth_code_for_profile(
-    code: str, redirect_uri: str
+    code: str,
+    redirect_uri: str,
+    *,
+    code_verifier: str | None = None,
 ) -> dict[str, Any]:
-    """Exchange OAuth2 authorization_code for access_token & userinfo via VietOps Hub."""
+    """Exchange OAuth2 authorization_code (with optional PKCE) for access_token & userinfo."""
+    token_payload: dict[str, Any] = {
+        "grant_type": "authorization_code",
+        "client_id": OAUTH_CLIENT_ID,
+        "client_secret": OAUTH_CLIENT_SECRET,
+        "code": str(code),
+        "redirect_uri": redirect_uri,
+    }
+    if code_verifier:
+        token_payload["code_verifier"] = str(code_verifier)
+
     status, token_json = _post_json(
         f"{HUB_INTERNAL_API_URL}/v1/oauth/token",
-        {
-            "grant_type": "authorization_code",
-            "client_id": OAUTH_CLIENT_ID,
-            "client_secret": OAUTH_CLIENT_SECRET,
-            "code": str(code),
-            "redirect_uri": redirect_uri,
-        },
+        token_payload,
     )
     access_token = token_json.get("access_token")
     if status >= 400 or not access_token:

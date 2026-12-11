@@ -20,11 +20,12 @@ Microservice phân loại tin nhắn/email SPAM song ngữ Việt - Anh và tự
 │   ├── security.py               # Xác thực chữ ký HMAC-SHA256 & VietOps Embed Proxy
 │   ├── config.py                 # Cấu hình biến môi trường
 │   ├── routes/
-│   │   ├── health.py             # GET /health
-│   │   ├── v1.py                 # POST /v1/execute (HMAC-signed)
+│   │   ├── health.py             # GET /health (hỗ trợ xác thực HMAC health check)
+│   │   ├── v1.py                 # POST /v1/execute (HMAC-signed, chuẩn FORM_API)
+│   │   ├── session.py            # GET /ui/api/session (kiểm tra phiên Embed Proxy)
 │   │   ├── classify.py           # POST /ui/api/classify, /ui/api/demo, GET /ui/api/stats
 │   │   ├── blacklist.py          # GET/POST/DELETE /ui/api/blacklist
-│   │   ├── oauth.py              # POST /ui/api/oauth-exchange, GET /ui/oauth/callback
+│   │   ├── oauth.py              # POST /ui/api/oauth-exchange, GET /ui/oauth/callback & /oauth/callback
 │   │   └── ui.py                 # GET /, /ui, /ui/
 │   ├── services/                 # SpamGuardService & OAuth2 exchange service
 │   └── templates/                # Giao diện Monochrome Light/Dark & OAuth2 callback HTML
@@ -62,23 +63,36 @@ python code.py interactive
 
 | Method | Path | Mô tả |
 | --- | --- | --- |
-| `GET` | `/health` | Kiểm tra trạng thái service, model và blacklist |
-| `POST` | `/v1/execute` | API headless xác thực HMAC (`X-VietOps-Timestamp`, `X-VietOps-Signature`) |
+| `GET` | `/health` | Kiểm tra trạng thái service, model và blacklist (xác thực `X-VietOps-Health-Check: 1` & HMAC `timestamp.health` khi bật `VIETOPS_SHARED_SECRET`) |
+| `POST` | `/v1/execute` | API headless xác thực HMAC (`X-VietOps-Timestamp`, `X-VietOps-Signature`), trả `{ status, summary, output }` |
 | `GET` | `/`, `/ui`, `/ui/` | Giao diện nhúng Monochrome Light/Dark (hỗ trợ `EMBED_PROXY` & OAuth2 inline) |
+| `GET` | `/ui/api/session` | Kiểm tra phiên người dùng từ VietOps Embed Proxy |
 | `POST` | `/ui/api/classify` | Phân loại 1 tin nhắn/email |
 | `POST` | `/ui/api/demo` | Chạy phân loại bộ mẫu song ngữ Việt - Anh |
 | `GET` | `/ui/api/stats` | Thống kê mô hình ML & blacklist |
 | `GET`/`POST`/`DELETE` | `/ui/api/blacklist` | Tra cứu, thêm và gỡ email/domain khỏi blacklist |
-| `POST` | `/ui/api/oauth-exchange` | Đổi OAuth2 `authorization_code` lấy profile & token |
-| `GET` | `/ui/oauth/callback` | Callback OAuth2 dạng redirect dự phòng |
+| `POST` | `/ui/api/oauth-exchange` | Đổi OAuth2 `authorization_code` (+ PKCE `code_verifier`) lấy profile & token |
+| `GET` | `/ui/oauth/callback`, `/oauth/callback` | Callback OAuth2 dạng redirect dự phòng |
+
+## Tuân thủ chuẩn VietOps SuperTools
+
+- Toàn bộ response đính kèm header bắt buộc: `Server: VIETOPS Server`, `X-Powered-By: ASP.NET`, `Content-Language: vi|en`.
+- Khi đặt biến môi trường `VIETOPS_SHARED_SECRET` (production trên Vercel / VietOps):
+  - `GET /health` bắt buộc chữ ký `sha256=HMAC_SHA256(timestamp + ".health", secret)` kèm `X-VietOps-Health-Check: 1`.
+  - `POST /v1/execute` bắt buộc chữ ký `sha256=HMAC_SHA256(timestamp + "." + rawBody, secret)`, đọc `context.lang` & `context.requestId` và trả `summary` song ngữ.
+  - `/ui/api/*` bắt buộc đi qua VietOps Embed Proxy (`X-VietOps-Proxy: 1` và `X-VietOps-Proxy-Signature`).
+- Khi chạy local không đặt `VIETOPS_SHARED_SECRET`, `GET /health` và `/ui/api/*` hoạt động ở chế độ Direct Mode để kiểm thử nhanh.
 
 ## Biến môi trường
 
 - `PORT`: Cổng chạy local (mặc định `4102`).
-- `VIETOPS_SHARED_SECRET` / `SHARED_SECRET`: Khóa bí mật HMAC cho `/v1/execute` và Embed Proxy.
+- `VIETOPS_SHARED_SECRET`: Khóa bí mật HMAC production (bật chế độ kiểm tra chữ ký nghiêm ngặt cho `/health` và `/ui/api/*`).
+- `SHARED_SECRET`: Khóa HMAC dự phòng cho môi trường dev.
 - `VIETOPS_TOOL_SLUG`: Slug công cụ (mặc định `spam-guard`).
-- `HUB_UI_URL`, `HUB_PUBLIC_API_URL`, `HUB_INTERNAL_API_URL`: URL cổng VietOps cho OAuth2.
+- `HUB_UI_URL`: URL giao diện cổng VietOps (mặc định `https://vietops.com`).
+- `HUB_PUBLIC_API_URL`, `HUB_INTERNAL_API_URL`: URL API cổng VietOps cho OAuth2 (mặc định `https://api.vietops.com`).
 - `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`: Thông tin OAuth2 client.
+- `ALLOW_PUBLIC_HEALTH=1` / `ALLOW_DIRECT_UI_API=1`: Tùy chọn mở truy cập trực tiếp khi cần debug.
 
 ## Chạy test
 

@@ -11,7 +11,7 @@ from service.templates import render_oauth_callback_html
 # Mounted under /ui/api -> POST /ui/api/oauth-exchange
 oauth_api_router = Router()
 
-# Mounted at root -> GET /ui/oauth/callback
+# Mounted at root -> GET /ui/oauth/callback & GET /oauth/callback
 oauth_callback_router = Router()
 
 
@@ -31,14 +31,20 @@ async def exchange_oauth_inline(ctx: RequestContext) -> None:
     redirect_uri = str(body.get("redirectUri") or "") or oauth_redirect_uri(
         ctx.header("x-vietops-tool-slug") or None
     )
+    code_verifier = str(
+        body.get("codeVerifier") or body.get("code_verifier") or ""
+    ).strip() or None
     try:
-        result = exchange_oauth_code_for_profile(code, redirect_uri)
+        result = exchange_oauth_code_for_profile(
+            code, redirect_uri, code_verifier=code_verifier
+        )
         await ctx.send_json(200, {"ok": True, **result})
     except Exception as exc:
         await ctx.send_json(400, {"ok": False, "error": str(exc)})
 
 
 @oauth_callback_router.get("/ui/oauth/callback", alias="ui-oauth-callback")
+@oauth_callback_router.get("/oauth/callback", alias="oauth-callback")
 async def oauth_fallback_callback(ctx: RequestContext) -> None:
     code = ctx.query_param("code").strip()
     if not code:
