@@ -346,7 +346,7 @@ class SpamClassifierServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["data"]["removed"])
 
-    async def test_ui_page_theme_csp_proxy_badge_and_xss_escaping(self) -> None:
+    async def test_ui_page_is_frameless_and_syncs_theme_with_hub(self) -> None:
         with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": self.secret}):
             ts = str(int(time.time()))
             sig_payload = f"{SERVICE_SLUG}.u-42.alice@vietops.com"
@@ -371,14 +371,16 @@ class SpamClassifierServiceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(status, 200)
             self.assertIn("text/html", headers["content-type"])
-            self.assertIn("frame-ancestors 'self' https://vietops.com", headers["content-security-policy"])
+            self.assertIn(
+                "frame-ancestors 'self' https://vietops.com",
+                headers["content-security-policy"],
+            )
             html_str = body.decode("utf-8")
             self.assertIn('data-theme="dark"', html_str)
-            self.assertIn("VietOps Verified", html_str)
+            self.assertIn("VIETOPS_THEME_CHANGE", html_str)
             self.assertIn("Analyze Spam Risk", html_str)
-            self.assertNotIn("Authorize OAuth2 Inline", html_str)
+            self.assertNotIn("<header", html_str)
             self.assertNotIn("<script>Alice</script>", html_str)
-            self.assertIn("&lt;script&gt;Alice&lt;/script&gt;", html_str)
 
     async def test_404_and_405_allow_header(self) -> None:
         status, _, _ = await _call_asgi(self.app, "GET", "/nonexistent")

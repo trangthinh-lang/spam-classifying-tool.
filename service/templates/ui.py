@@ -1,11 +1,9 @@
-"""End-user Spam Classification & Auto-Blacklist Web UI (VietOps Embed Proxy ready)."""
+"""Frameless embedded Spam Classifier UI designed to blend seamlessly inside VietOps."""
 
 from __future__ import annotations
 
 import html
 import json
-
-from service.config import SERVICE_VERSION
 
 
 def render_ui_html(
@@ -18,25 +16,16 @@ def render_ui_html(
     user_role: str,
     is_proxy_verified: bool,
 ) -> str:
+    # user_name / user_email / user_role / is_proxy_verified are managed by the parent VietOps shell;
+    # keep user_id only to scope browser localStorage history per account without duplicating hub UI.
+    del user_name, user_email, user_role, is_proxy_verified
+
     is_en = lang == "en"
     initial_theme = "dark" if theme == "dark" else "light"
 
-    safe_user = html.escape(user_name if user_id else ("Guest" if is_en else "Khách"))
-    safe_email = html.escape(user_email)
-    safe_role = html.escape(user_role)
-
     t = {
-        "pageTitle": "Spam Classifier — VietOps" if is_en else "Công cụ phân biệt thư rác — VietOps",
-        "appTitle": "Spam Classifier" if is_en else "Công cụ phân biệt thư rác",
-        "appSub": (
-            "ML domain & bilingual content analysis backed by KayT22, said7388, and sefinek threat intelligence."
-            if is_en
-            else "Phân loại thư rác song ngữ Việt - Anh bằng ML tên miền, ML nội dung và dữ liệu KayT22 · said7388 · sefinek."
-        ),
+        "pageTitle": "Spam Classifier" if is_en else "Công cụ phân biệt thư rác",
         "themeToggle": "Dark / Light" if is_en else "Sáng / Tối",
-        "proxyBadge": (
-            "VietOps Verified" if is_proxy_verified else ("Local Mode" if is_en else "Chế độ cục bộ")
-        ),
         "tabAnalyze": "Analyze Message" if is_en else "Kiểm tra thư",
         "tabBatch": "Batch Check" if is_en else "Kiểm tra hàng loạt",
         "tabBlacklist": "Blacklist & Stats" if is_en else "Blacklist & Thống kê",
@@ -52,15 +41,15 @@ def render_ui_html(
         "subjectPh": "Enter email subject..." if is_en else "Nhập tiêu đề thư...",
         "bodyLabel": "Message Body" if is_en else "Nội dung thư",
         "bodyPh": "Paste message content or links here..." if is_en else "Dán nội dung tin nhắn hoặc liên kết cần kiểm tra...",
-        "autoBl": "Automatically blacklist sender when SPAM is detected" if is_en else "Tự động đưa người gửi vào Blacklist khi phát hiện SPAM",
+        "autoBl": "Auto-blacklist sender when SPAM is detected" if is_en else "Tự động đưa người gửi vào Blacklist khi phát hiện SPAM",
         "analyzeBtn": "Analyze Spam Risk" if is_en else "Phân tích thư rác",
         "clearBtn": "Clear" if is_en else "Xóa trắng",
         "resultTitle": "Analysis Result" if is_en else "Kết quả phân tích",
         "emptyTitle": "Ready to inspect" if is_en else "Sẵn sàng kiểm tra",
         "emptyDesc": (
-            "Enter a sender, subject, or body on the left to evaluate spam probability across 5 detection layers:"
+            "Enter a sender, subject, or body to evaluate spam risk across 5 detection layers:"
             if is_en
-            else "Nhập người gửi, tiêu đề hoặc nội dung bên trái để chấm điểm rủi ro qua 5 lớp phân tích:"
+            else "Nhập người gửi, tiêu đề hoặc nội dung để chấm điểm rủi ro qua 5 lớp phân tích:"
         ),
         "layers": (
             [
@@ -81,9 +70,9 @@ def render_ui_html(
         ),
         "batchTitle": "Batch Spam Screening" if is_en else "Kiểm tra hàng loạt",
         "batchHint": (
-            "Enter one message per line in format: sender | subject | body (or run the 5 built-in bilingual samples)."
+            "One message per line: sender | subject | body (or run the 5 built-in bilingual samples)."
             if is_en
-            else "Nhập mỗi thư trên một dòng theo định dạng: email_người_gửi | tiêu_đề | nội_dung (hoặc chạy thử bộ 5 mẫu song ngữ)."
+            else "Mỗi thư một dòng theo định dạng: email_người_gửi | tiêu_đề | nội_dung (hoặc chạy 5 mẫu song ngữ)."
         ),
         "batchBtn": "Analyze Batch" if is_en else "Phân tích hàng loạt",
         "demoBtn": "Run 5 Bilingual Samples" if is_en else "Chạy 5 mẫu Việt - Anh",
@@ -96,7 +85,7 @@ def render_ui_html(
         "blReasonPh": "Reason (optional)" if is_en else "Lý do chặn (tùy chọn)",
         "blAddBtn": "Add to Blacklist" if is_en else "Thêm vào Blacklist",
         "blReload": "Refresh" if is_en else "Làm mới",
-        "histTitle": "Recent Checks (Local Browser)" if is_en else "Lịch sử kiểm tra gần đây (Trình duyệt này)",
+        "histTitle": "Recent Checks (This Browser)" if is_en else "Lịch sử kiểm tra gần đây (Trình duyệt này)",
         "histClear": "Clear History" if is_en else "Xóa lịch sử",
         "histEmpty": "No checks recorded yet." if is_en else "Chưa có lượt kiểm tra nào được lưu.",
         "verdictSpam": "SPAM DETECTED" if is_en else "PHÁT HIỆN THƯ RÁC (SPAM)",
@@ -194,13 +183,13 @@ def render_ui_html(
   <title>{html.escape(t['pageTitle'])}</title>
   <style>
     :root {{
-      --bg: #f8fafc;
-      --surface: #ffffff;
-      --surface-2: #f1f5f9;
-      --text: #0f172a;
-      --muted: #64748b;
-      --border: #e2e8f0;
-      --accent: #0f172a;
+      --bg: #ffffff;
+      --surface: #fafafa;
+      --surface-2: #f4f4f5;
+      --text: #000000;
+      --muted: #666666;
+      --border: #e5e5e5;
+      --accent: #000000;
       --accent-text: #ffffff;
       --spam: #dc2626;
       --spam-bg: #fef2f2;
@@ -209,19 +198,17 @@ def render_ui_html(
       --ham-bg: #f0fdf4;
       --ham-border: #bbf7d0;
       --warn: #d97706;
-      --warn-bg: #fffbeb;
-      --radius: 12px;
-      --shadow: 0 1px 2px rgba(15, 23, 42, .05);
+      --radius: 10px;
     }}
     html[data-theme="dark"] {{
-      --bg: #09090b;
-      --surface: #111114;
-      --surface-2: #1c1c21;
-      --text: #f4f4f5;
-      --muted: #a1a1aa;
-      --border: #27272a;
-      --accent: #fafafa;
-      --accent-text: #09090b;
+      --bg: #000000;
+      --surface: #0a0a0a;
+      --surface-2: #141414;
+      --text: #ffffff;
+      --muted: #a3a3a3;
+      --border: #262626;
+      --accent: #ffffff;
+      --accent-text: #000000;
       --spam: #f87171;
       --spam-bg: rgba(239, 68, 68, .12);
       --spam-border: rgba(239, 68, 68, .35);
@@ -229,8 +216,6 @@ def render_ui_html(
       --ham-bg: rgba(34, 197, 94, .12);
       --ham-border: rgba(34, 197, 94, .35);
       --warn: #fbbf24;
-      --warn-bg: rgba(245, 158, 11, .12);
-      --shadow: none;
     }}
     * {{ box-sizing: border-box; }}
     body {{
@@ -238,87 +223,46 @@ def render_ui_html(
       background: var(--bg);
       color: var(--text);
       font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 14px;
+      font-size: 13.5px;
       line-height: 1.5;
-      padding: 18px;
+      padding: 12px 14px 20px;
       transition: background .15s, color .15s;
     }}
-    .shell {{ max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }}
-    .topbar {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 16px 20px;
-      box-shadow: var(--shadow);
+    .workspace {{ width: 100%; max-width: 1160px; margin: 0 auto; display: grid; gap: 14px; }}
+    .nav-row {{
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-    }}
-    .brand {{ display: flex; align-items: flex-start; gap: 12px; }}
-    .logo {{
-      width: 38px;
-      height: 38px;
-      border-radius: 10px;
-      background: var(--accent);
-      color: var(--accent-text);
-      display: grid;
-      place-items: center;
-      font-weight: 800;
-      font-size: 16px;
-      flex-shrink: 0;
-    }}
-    .brand h1 {{ margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }}
-    .brand p {{ margin: 2px 0 0; font-size: 12px; color: var(--muted); }}
-    .meta {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
-    .pill {{
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-    }}
-    .dot {{ width: 7px; height: 7px; border-radius: 50%; background: var(--ham); display: inline-block; }}
-    .tabs {{
-      display: flex;
-      gap: 6px;
+      gap: 8px;
       flex-wrap: wrap;
       border-bottom: 1px solid var(--border);
       padding-bottom: 10px;
     }}
+    .tabs {{ display: flex; gap: 6px; flex-wrap: wrap; }}
     .tab {{
       background: transparent;
       color: var(--muted);
       border: 1px solid transparent;
-      padding: 8px 14px;
-      border-radius: 9px;
+      padding: 7px 13px;
+      border-radius: 8px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
     }}
     .tab:hover {{ color: var(--text); background: var(--surface-2); }}
-    .tab.active {{
-      background: var(--accent);
-      color: var(--accent-text);
-    }}
+    .tab.active {{ background: var(--accent); color: var(--accent-text); }}
+    .standalone-only {{ display: none; }}
     .panel {{ display: none; }}
     .panel.active {{ display: block; }}
-    .two-col {{ display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 16px; }}
-    @media (max-width: 860px) {{ .two-col {{ grid-template-columns: 1fr; }} }}
+    .two-col {{ display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 14px; }}
+    @media (max-width: 820px) {{ .two-col {{ grid-template-columns: 1fr; }} }}
     .card {{
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 18px;
-      box-shadow: var(--shadow);
+      padding: 16px;
     }}
-    .card h2 {{ margin: 0 0 12px; font-size: 15px; font-weight: 700; }}
+    .card h2 {{ margin: 0 0 10px; font-size: 14.5px; font-weight: 700; }}
     .hint {{ margin: 0 0 12px; font-size: 12.5px; color: var(--muted); }}
     label.field {{ display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }}
     input[type="text"], input[type="email"], select, textarea {{
@@ -326,23 +270,23 @@ def render_ui_html(
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 9px 12px;
+      border-radius: 8px;
+      padding: 9px 11px;
       font: inherit;
       font-size: 13px;
-      margin-bottom: 12px;
+      margin-bottom: 11px;
       outline: none;
     }}
-    textarea {{ min-height: 118px; resize: vertical; }}
+    textarea {{ min-height: 116px; resize: vertical; }}
     input:focus, select:focus, textarea:focus {{ border-color: var(--text); }}
     .chips {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }}
     .chips span {{ font-size: 12px; color: var(--muted); font-weight: 600; }}
     .chip {{
-      background: var(--surface-2);
+      background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 999px;
-      padding: 4px 10px;
+      padding: 3px 10px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
@@ -353,7 +297,7 @@ def render_ui_html(
       align-items: center;
       gap: 8px;
       margin: 2px 0 14px;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
     }}
     .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
@@ -361,22 +305,22 @@ def render_ui_html(
       background: var(--accent);
       color: var(--accent-text);
       border: 1px solid var(--accent);
-      padding: 9px 16px;
-      border-radius: 9px;
+      padding: 8px 15px;
+      border-radius: 8px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
     }}
-    button.primary:hover {{ opacity: .88; }}
-    button.primary:disabled {{ opacity: .55; cursor: wait; }}
+    button.primary:hover {{ opacity: .86; }}
+    button.primary:disabled {{ opacity: .5; cursor: wait; }}
     button.secondary {{
       background: transparent;
       color: var(--text);
       border: 1px solid var(--border);
-      padding: 8px 13px;
-      border-radius: 9px;
+      padding: 7px 12px;
+      border-radius: 8px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
     }}
     button.secondary:hover {{ border-color: var(--text); background: var(--surface-2); }}
@@ -392,15 +336,15 @@ def render_ui_html(
     }}
     .empty-box {{
       border: 1px dashed var(--border);
-      border-radius: 10px;
-      padding: 18px;
+      border-radius: 9px;
+      padding: 16px;
       color: var(--muted);
     }}
-    .empty-box h3 {{ margin: 0 0 6px; font-size: 14px; color: var(--text); }}
+    .empty-box h3 {{ margin: 0 0 6px; font-size: 13.5px; color: var(--text); }}
     .empty-box ul {{ margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; display: grid; gap: 4px; }}
     .verdict-banner {{
-      border-radius: 10px;
-      padding: 14px 16px;
+      border-radius: 9px;
+      padding: 13px 15px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -410,19 +354,19 @@ def render_ui_html(
     }}
     .verdict-banner.spam {{ background: var(--spam-bg); border-color: var(--spam-border); color: var(--spam); }}
     .verdict-banner.ham {{ background: var(--ham-bg); border-color: var(--ham-border); color: var(--ham); }}
-    .verdict-title {{ font-size: 15px; font-weight: 800; letter-spacing: .01em; }}
+    .verdict-title {{ font-size: 14.5px; font-weight: 800; }}
     .verdict-sub {{ font-size: 12px; color: var(--muted); margin-top: 2px; }}
-    .score-big {{ font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }}
+    .score-big {{ font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }}
     .bars {{ display: grid; gap: 10px; margin-bottom: 14px; }}
     .bar-head {{ display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }}
-    .bar-track {{ height: 8px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }}
+    .bar-track {{ height: 7px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }}
     .bar-fill {{ height: 100%; border-radius: 999px; transition: width .25s ease; }}
     .bar-fill.high {{ background: var(--spam); }}
     .bar-fill.med {{ background: var(--warn); }}
     .bar-fill.low {{ background: var(--ham); }}
     .reasons {{ list-style: none; margin: 8px 0 14px; padding: 0; display: grid; gap: 6px; }}
     .reasons li {{
-      background: var(--surface-2);
+      background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 8px 10px;
@@ -440,24 +384,24 @@ def render_ui_html(
     .badge.spam {{ background: var(--spam-bg); color: var(--spam); border-color: var(--spam-border); }}
     .badge.ham {{ background: var(--ham-bg); color: var(--ham); border-color: var(--ham-border); }}
     .badge.neutral {{ background: var(--surface-2); color: var(--text); }}
-    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 14px; }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }}
     .kpi {{
-      background: var(--surface-2);
+      background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
+      border-radius: 9px;
+      padding: 11px 13px;
     }}
     .kpi .k-label {{ font-size: 11.5px; color: var(--muted); font-weight: 600; }}
-    .kpi .k-val {{ font-size: 20px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }}
+    .kpi .k-val {{ font-size: 19px; font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; }}
     .toolbar {{ display: grid; grid-template-columns: 1fr 140px auto; gap: 8px; margin-bottom: 10px; }}
-    .add-bar {{ display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 14px; }}
+    .add-bar {{ display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 12px; }}
     @media (max-width: 720px) {{
       .toolbar, .add-bar {{ grid-template-columns: 1fr; }}
     }}
-    .table-wrap {{ overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }}
+    .table-wrap {{ overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); }}
     table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
     th, td {{ text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border); vertical-align: top; }}
-    th {{ background: var(--surface-2); color: var(--muted); font-weight: 700; font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; }}
+    th {{ background: var(--surface); color: var(--muted); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; }}
     tr:last-child td {{ border-bottom: 0; }}
     .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }}
     .status-msg {{ font-size: 12.5px; color: var(--muted); min-height: 1.4em; margin: 6px 0 0; }}
@@ -468,7 +412,7 @@ def render_ui_html(
       margin: 8px 0 0;
       padding: 10px;
       border-radius: 8px;
-      background: var(--surface-2);
+      background: var(--bg);
       border: 1px solid var(--border);
       font-size: 11.5px;
       overflow: auto;
@@ -477,27 +421,15 @@ def render_ui_html(
   </style>
 </head>
 <body>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="logo" aria-hidden="true">SG</div>
-        <div>
-          <h1>{html.escape(t['appTitle'])} <span style="font-size:12px;font-weight:500;color:var(--muted);">v{SERVICE_VERSION}</span></h1>
-          <p>{html.escape(t['appSub'])}</p>
-        </div>
+  <main class="workspace">
+    <nav class="nav-row" role="tablist">
+      <div class="tabs">
+        <button type="button" class="tab active" data-tab="analyze" role="tab">{html.escape(t['tabAnalyze'])}</button>
+        <button type="button" class="tab" data-tab="batch" role="tab">{html.escape(t['tabBatch'])}</button>
+        <button type="button" class="tab" data-tab="blacklist" role="tab">{html.escape(t['tabBlacklist'])}</button>
+        <button type="button" class="tab" data-tab="history" role="tab">{html.escape(t['tabHistory'])}</button>
       </div>
-      <div class="meta">
-        <span class="pill"><span class="dot"></span>{html.escape(t['proxyBadge'])}</span>
-        <span class="pill" title="{safe_email} ({safe_role})">{safe_user}</span>
-        <button type="button" class="secondary" id="themeBtn">{html.escape(t['themeToggle'])}</button>
-      </div>
-    </header>
-
-    <nav class="tabs" role="tablist">
-      <button type="button" class="tab active" data-tab="analyze" role="tab">{html.escape(t['tabAnalyze'])}</button>
-      <button type="button" class="tab" data-tab="batch" role="tab">{html.escape(t['tabBatch'])}</button>
-      <button type="button" class="tab" data-tab="blacklist" role="tab">{html.escape(t['tabBlacklist'])}</button>
-      <button type="button" class="tab" data-tab="history" role="tab">{html.escape(t['tabHistory'])}</button>
+      <button type="button" class="secondary standalone-only" id="themeBtn">{html.escape(t['themeToggle'])}</button>
     </nav>
 
     <!-- TAB 1: SINGLE ANALYSIS -->
@@ -604,12 +536,30 @@ def render_ui_html(
         <div id="historyWrap"></div>
       </div>
     </section>
-  </div>
+  </main>
 
   <script>
     const CFG = {json.dumps(js_config, ensure_ascii=False)};
     const T = CFG.text;
     const HISTORY_KEY = 'vietops-spam-classifier:history:' + encodeURIComponent(CFG.userId);
+
+    // Show standalone theme button ONLY when opened directly outside VietOps iframe
+    const themeBtn = document.getElementById('themeBtn');
+    if (window.self === window.top) {{
+      themeBtn.style.display = 'inline-flex';
+    }}
+    themeBtn.addEventListener('click', () => {{
+      const cur = document.documentElement.getAttribute('data-theme');
+      document.documentElement.setAttribute('data-theme', cur === 'dark' ? 'light' : 'dark');
+    }});
+
+    // Sync theme automatically from parent VietOps hub
+    window.addEventListener('message', (ev) => {{
+      const d = ev.data || {{}};
+      if (d.type === 'VIETOPS_THEME_CHANGE' && (d.theme === 'dark' || d.theme === 'light')) {{
+        document.documentElement.setAttribute('data-theme', d.theme);
+      }}
+    }});
 
     function apiUrl(endpoint) {{
       if (location.pathname === '/') return '/ui/api/' + endpoint;
@@ -626,18 +576,6 @@ def render_ui_html(
       }}
       return json.data;
     }}
-
-    // Theme sync with VietOps Dashboard
-    window.addEventListener('message', (ev) => {{
-      const d = ev.data || {{}};
-      if (d.type === 'VIETOPS_THEME_CHANGE' && (d.theme === 'dark' || d.theme === 'light')) {{
-        document.documentElement.setAttribute('data-theme', d.theme);
-      }}
-    }});
-    document.getElementById('themeBtn').addEventListener('click', () => {{
-      const cur = document.documentElement.getAttribute('data-theme');
-      document.documentElement.setAttribute('data-theme', cur === 'dark' ? 'light' : 'dark');
-    }});
 
     // Tab navigation
     let blLoaded = false;
