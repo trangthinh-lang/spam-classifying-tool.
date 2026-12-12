@@ -1,10 +1,5 @@
-"""Application services orchestrating ML classification, blacklist, and OAuth2."""
+"""Application service orchestrating ML classification and blacklist storage."""
 
-from service.services.oauth_service import exchange_oauth_code_for_profile
 from service.services.spam_service import SpamGuardService, get_spam_service
 
-__all__ = [
-    "SpamGuardService",
-    "exchange_oauth_code_for_profile",
-    "get_spam_service",
-]
+__all__ = ["SpamGuardService", "get_spam_service"]

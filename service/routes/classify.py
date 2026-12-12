@@ -1,4 +1,4 @@
-"""3a. Embedded UI API router for SPAM classification, demo, and model stats."""
+"""3. Embedded UI API router for spam classification, batch demo, and ML stats."""
 
 from __future__ import annotations
 
@@ -21,6 +21,25 @@ async def classify_message(ctx: RequestContext) -> None:
             body=str(body.get("body", "")),
             auto_blacklist=bool(body.get("autoBlacklist", True)),
         )
+        await ctx.send_json(200, {"ok": True, "data": data})
+    except (ValueError, TypeError) as exc:
+        await ctx.send_json(400, {"ok": False, "error": str(exc)})
+
+
+@router.post("/batch", alias="ui-batch")
+async def batch_classify(ctx: RequestContext) -> None:
+    body = await ctx.read_json()
+    if body is None:
+        return
+    try:
+        svc = get_spam_service()
+        if body.get("demo"):
+            data = svc.run_demo(auto_blacklist=bool(body.get("autoBlacklist", False)))
+        else:
+            data = svc.batch_classify(
+                body.get("messages", []),
+                auto_blacklist=bool(body.get("autoBlacklist", False)),
+            )
         await ctx.send_json(200, {"ok": True, "data": data})
     except (ValueError, TypeError) as exc:
         await ctx.send_json(400, {"ok": False, "error": str(exc)})

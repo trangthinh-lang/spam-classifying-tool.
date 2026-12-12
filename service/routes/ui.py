@@ -1,4 +1,4 @@
-"""6. Monochrome Light/Dark Embedded Web Interface router (GET /, /ui, /ui/)."""
+"""Embedded Web UI router (GET /, /ui, /ui/) serving the Spam Classifier app."""
 
 from __future__ import annotations
 
@@ -8,6 +8,13 @@ from service.security import extract_proxy_context
 from service.templates import render_ui_html
 
 router = Router()
+
+_UI_HEADERS = (
+    (
+        b"content-security-policy",
+        b"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://vietops.com",
+    ),
+)
 
 
 @router.get("/", alias="ui")
@@ -19,10 +26,10 @@ async def render_embedded_ui(ctx: RequestContext) -> None:
     html_text = render_ui_html(
         lang=ctx.language,
         theme=theme,
-        slug=str(proxy_ctx["slug"]),
+        user_id=str(proxy_ctx["userId"]),
         user_name=str(proxy_ctx["userName"]),
         user_email=str(proxy_ctx["userEmail"]),
         user_role=str(proxy_ctx["userRole"]),
         is_proxy_verified=bool(proxy_ctx["isProxyVerified"]),
     )
-    await ctx.send_html(html_text)
+    await ctx.send_html(html_text, extra_headers=_UI_HEADERS)

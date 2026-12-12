@@ -1,55 +1,64 @@
-# Spam Guard — SPAM Classification & Auto-Blacklist Microservice
+# Công cụ phân biệt thư rác (Spam Classifier) — VietOps Microservice
 
-Microservice phân loại tin nhắn/email SPAM song ngữ Việt - Anh và tự động quản lý Blacklist, viết bằng Python thuần (ASGI + `ThreadingHTTPServer`, tương thích VietOps `EMBED_PROXY` / `FORM_API` / `EXTERNAL_OAUTH` và deploy Vercel).
+Ứng dụng phân loại thư rác (SPAM) song ngữ Việt - Anh và tự động quản lý danh sách đen (Blacklist), xây dựng bằng Python thuần (`scikit-learn` + `joblib` + ASGI router không phụ thuộc framework ngoài), tích hợp chuẩn **VietOps SuperTools (`FORM_API` & `EMBED_PROXY`)** và deploy trực tiếp lên **Vercel**.
 
-## Cấu trúc dự án
+## Nguồn dữ liệu & Mô hình ML
+
+1. [KayT22/all_email_provider_domains.txt](https://gist.github.com/KayT22/e63f5753098231395e13d049ec3ae41e) — danh sách tên miền nhà cung cấp email tin cậy.
+2. [said7388/suspicious-email-domains](https://github.com/said7388/suspicious-email-domains) — 234.000+ tên miền đáng ngờ / dùng một lần.
+3. [sefinek/Blacklisted-Emails](https://github.com/sefinek/Blacklisted-Emails) — danh sách email spam thực tế và nội dung mẫu.
+
+Kết hợp 5 lớp phân tích: tra cứu Blacklist cục bộ, tra cứu CSDL tên miền đáng ngờ, quét URL/email nhúng trong nội dung, mô hình ML tên miền (`char_wb` TF-IDF + LogisticRegression) và mô hình ML nội dung song ngữ + từ khóa lừa đảo.
+
+## Cấu trúc thư mục
 
 ```text
 ├── api/
-│   └── index.py                  # Vercel Python Function ASGI entrypoint
+│   └── index.py                  # Entrypoint Vercel Python Function
 ├── core/
-│   ├── constants.py              # URL dữ liệu, danh sách provider, bộ mẫu & regex
-│   ├── datasets.py               # Tải & cache 3 nguồn dữ liệu GitHub/Gist
-│   ├── blacklist.py              # Quản lý blacklist JSON/TXT (thread-safe)
-│   └── classifier.py             # Mô hình ML (domain + content TF-IDF + LogisticRegression)
+│   ├── constants.py              # URL 3 nguồn dữ liệu, danh sách provider công cộng, regex & mẫu song ngữ
+│   ├── datasets.py               # Tải & cache dữ liệu GitHub/Gist, chuẩn hóa email/domain
+│   ├── blacklist.py              # Quản lý blacklist JSON + TXT (thread-safe, fallback /tmp trên serverless)
+│   └── classifier.py             # SpamClassifier (Domain ML + Content ML + Threat-Intel)
 ├── service/
 │   ├── app.py                    # Application factory create_app() mount các domain router
-│   ├── router.py                 # Lõi ASGI Router hỗ trợ prefix, middleware, Vercel alias
-│   ├── context.py                # RequestContext đóng gói ASGI scope/body/response
-│   ├── http.py                   # Helper đọc/ghi HTTP & JSON/HTML
-│   ├── security.py               # Xác thực chữ ký HMAC-SHA256 & VietOps Embed Proxy
-│   ├── config.py                 # Cấu hình biến môi trường
+│   ├── router.py                 # Lõi ASGI Router (prefix, middleware, alias ?route=, 404/405 Allow)
+│   ├── context.py                # RequestContext đóng gói ASGI scope/headers/body/response
+│   ├── http.py                   # Response helpers gắn sẵn header chuẩn VietOps
+│   ├── security.py               # Xác thực chữ ký HMAC (/health, /v1/execute) & Embed Proxy (/ui/api/*)
+│   ├── config.py                 # Đọc cấu hình từ biến môi trường
 │   ├── routes/
-│   │   ├── health.py             # GET /health (hỗ trợ xác thực HMAC health check)
-│   │   ├── v1.py                 # POST /v1/execute (HMAC-signed, chuẩn FORM_API)
-│   │   ├── session.py            # GET /ui/api/session (kiểm tra phiên Embed Proxy)
-│   │   ├── classify.py           # POST /ui/api/classify, /ui/api/demo, GET /ui/api/stats
+│   │   ├── health.py             # GET /health (nhẹ, không load sklearn lúc cold-start)
+│   │   ├── v1.py                 # POST /v1/execute (FORM_API xác thực HMAC)
+│   │   ├── session.py            # GET /ui/api/session
+│   │   ├── classify.py           # POST /ui/api/classify, /ui/api/batch, /ui/api/demo, GET /ui/api/stats
 │   │   ├── blacklist.py          # GET/POST/DELETE /ui/api/blacklist
-│   │   ├── oauth.py              # POST /ui/api/oauth-exchange, GET /ui/oauth/callback & /oauth/callback
 │   │   └── ui.py                 # GET /, /ui, /ui/
-│   ├── services/                 # SpamGuardService & OAuth2 exchange service
-│   └── templates/                # Giao diện Monochrome Light/Dark & OAuth2 callback HTML
+│   ├── services/
+│   │   └── spam_service.py       # SpamGuardService (lazy-load model, thread-safe)
+│   └── templates/
+│       └── ui.py                 # Giao diện người dùng cuối (4 tab: Kiểm tra, Hàng loạt, Blacklist, Lịch sử)
 ├── tests/
-│   └── test_service.py           # Unit tests cho router, auth, ML và HTTP bridge
-├── data/                         # Mô hình đã huấn luyện & blacklist ban đầu
-├── server.py                     # Chạy HTTP server cục bộ (không cần uvicorn)
+│   └── test_service.py           # Bộ kiểm thử unit test
+├── data/                         # Mô hình đã huấn luyện (spam_model.joblib) & blacklist
+├── server.py                     # Chạy HTTP server cục bộ (ThreadingHTTPServer nối ASGI)
 ├── code.py                       # CLI (serve, train, check, demo, blacklist, interactive)
-├── vercel.json                   # Cấu hình rewrite cho Vercel
+├── vercel.json                   # Rewrite route cho Vercel
 └── requirements.txt
 ```
 
-## Cài đặt & Chạy
+## Chạy cục bộ
 
 ```bash
 pip install -r requirements.txt
 
-# Khởi động microservice local (mặc định cổng 4102)
+# Khởi động web app cục bộ (mặc định http://localhost:4102/ui)
 python server.py
 # hoặc qua CLI:
 python code.py serve --port 4102
 ```
 
-Các lệnh CLI khác:
+Các lệnh CLI:
 
 ```bash
 python code.py train
@@ -59,42 +68,28 @@ python code.py blacklist list
 python code.py interactive
 ```
 
-## Endpoints chính
+## Endpoints
 
 | Method | Path | Mô tả |
 | --- | --- | --- |
-| `GET` | `/health` | Kiểm tra trạng thái service, model và blacklist (xác thực `X-VietOps-Health-Check: 1` & HMAC `timestamp.health` khi bật `VIETOPS_SHARED_SECRET`) |
-| `POST` | `/v1/execute` | API headless xác thực HMAC (`X-VietOps-Timestamp`, `X-VietOps-Signature`), trả `{ status, summary, output }` |
-| `GET` | `/`, `/ui`, `/ui/` | Giao diện nhúng Monochrome Light/Dark (hỗ trợ `EMBED_PROXY` & OAuth2 inline) |
-| `GET` | `/ui/api/session` | Kiểm tra phiên người dùng từ VietOps Embed Proxy |
-| `POST` | `/ui/api/classify` | Phân loại 1 tin nhắn/email |
-| `POST` | `/ui/api/demo` | Chạy phân loại bộ mẫu song ngữ Việt - Anh |
-| `GET` | `/ui/api/stats` | Thống kê mô hình ML & blacklist |
-| `GET`/`POST`/`DELETE` | `/ui/api/blacklist` | Tra cứu, thêm và gỡ email/domain khỏi blacklist |
-| `POST` | `/ui/api/oauth-exchange` | Đổi OAuth2 `authorization_code` (+ PKCE `code_verifier`) lấy profile & token |
-| `GET` | `/ui/oauth/callback`, `/oauth/callback` | Callback OAuth2 dạng redirect dự phòng |
+| `GET` | `/health` | Health check chuẩn VietOps (`X-VietOps-Health-Check: 1` + HMAC `timestamp.health`) |
+| `POST` | `/v1/execute` | Headless `FORM_API` (HMAC `timestamp.rawBody`), hỗ trợ `classify`, `batch_classify`, `blacklist_list`, `blacklist_add`, `blacklist_remove`, `stats` |
+| `GET` | `/`, `/ui`, `/ui/` | Giao diện phân loại thư rác (Sáng/Tối theo `VIETOPS_THEME_CHANGE`, song ngữ VI/EN) |
+| `GET` | `/ui/api/session` | Thông tin phiên người dùng từ VietOps Embed Proxy |
+| `POST` | `/ui/api/classify` | Phân loại 1 thư và tự động cập nhật blacklist |
+| `POST` | `/ui/api/batch` | Phân loại hàng loạt hoặc chạy 5 mẫu song ngữ (`{"demo": true}`) |
+| `GET` | `/ui/api/stats` | Thống kê độ chính xác mô hình ML, CSDL miền đáng ngờ và blacklist |
+| `GET`/`POST`/`DELETE` | `/ui/api/blacklist` | Tra cứu, thêm và gỡ email/tên miền khỏi blacklist |
 
-## Tuân thủ chuẩn VietOps SuperTools
+## Triển khai Vercel & Tích hợp VietOps
 
-- Toàn bộ response đính kèm header bắt buộc: `Server: VIETOPS Server`, `X-Powered-By: ASP.NET`, `Content-Language: vi|en`.
-- Khi đặt biến môi trường `VIETOPS_SHARED_SECRET` (production trên Vercel / VietOps):
-  - `GET /health` bắt buộc chữ ký `sha256=HMAC_SHA256(timestamp + ".health", secret)` kèm `X-VietOps-Health-Check: 1`.
-  - `POST /v1/execute` bắt buộc chữ ký `sha256=HMAC_SHA256(timestamp + "." + rawBody, secret)`, đọc `context.lang` & `context.requestId` và trả `summary` song ngữ.
-  - `/ui/api/*` bắt buộc đi qua VietOps Embed Proxy (`X-VietOps-Proxy: 1` và `X-VietOps-Proxy-Signature`).
-- Khi chạy local không đặt `VIETOPS_SHARED_SECRET`, `GET /health` và `/ui/api/*` hoạt động ở chế độ Direct Mode để kiểm thử nhanh.
+1. Trên **Vercel → Project → Settings → Environment Variables**, đặt:
+   - `VIETOPS_SHARED_SECRET`: khớp 100% với `sharedSecret` (`vhmac_...`) của tool trên VietOps Admin.
+   - `VIETOPS_TOOL_SLUG`: slug tool đã đăng ký trên VietOps (mặc định `spam-classifying-tool`).
+2. Trên **Vercel → Project → Settings → Deployment Protection**: tắt **Vercel Authentication** để `api.vietops.com` gọi được `GET /health` không bị chặn HTTP 401.
+3. Sau khi thay đổi biến môi trường, bấm **Redeploy**.
 
-## Biến môi trường
-
-- `PORT`: Cổng chạy local (mặc định `4102`).
-- `VIETOPS_SHARED_SECRET`: Khóa bí mật HMAC production (bật chế độ kiểm tra chữ ký nghiêm ngặt cho `/health` và `/ui/api/*`).
-- `SHARED_SECRET`: Khóa HMAC dự phòng cho môi trường dev.
-- `VIETOPS_TOOL_SLUG`: Slug công cụ (mặc định `spam-guard`).
-- `HUB_UI_URL`: URL giao diện cổng VietOps (mặc định `https://vietops.com`).
-- `HUB_PUBLIC_API_URL`, `HUB_INTERNAL_API_URL`: URL API cổng VietOps cho OAuth2 (mặc định `https://api.vietops.com`).
-- `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`: Thông tin OAuth2 client.
-- `ALLOW_PUBLIC_HEALTH=1` / `ALLOW_DIRECT_UI_API=1`: Tùy chọn mở truy cập trực tiếp khi cần debug.
-
-## Chạy test
+## Chạy kiểm thử
 
 ```bash
 python -m unittest discover -s tests -v

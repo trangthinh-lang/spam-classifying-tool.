@@ -66,7 +66,7 @@ async def get_health(ctx: RequestContext) -> None:
             "service": get_service_slug(),
             "version": SERVICE_VERSION,
             "uptimeSeconds": int(time.time() - STARTED_AT),
-            "capabilities": ["FORM_API", "EMBED_PROXY", "EXTERNAL_OAUTH"],
+            "capabilities": ["FORM_API", "EMBED_PROXY"],
             "modelReady": MODEL_PATH.exists(),
             "timestamp": iso_utc_now(),
         },

@@ -21,19 +21,20 @@ def _summarize(action: str, output: Any, lang: str) -> str:
             return (
                 f"SPAM detected (risk {score:.1f}%)."
                 if is_en
-                else f"Phát hiện SPAM (rủi ro {score:.1f}%)."
+                else f"Phát hiện thư rác SPAM (rủi ro {score:.1f}%)."
             )
         return (
             f"Safe message / HAM (risk {score:.1f}%)."
             if is_en
-            else f"Tin nhắn an toàn / HAM (rủi ro {score:.1f}%)."
+            else f"Thư an toàn / HAM (rủi ro {score:.1f}%)."
         )
-    if action == "batch_classify" and isinstance(output, list):
-        spam_count = sum(1 for item in output if isinstance(item, dict) and item.get("is_spam"))
+    if action == "batch_classify" and isinstance(output, dict):
+        total = output.get("total", 0)
+        spam_count = output.get("spamCount", 0)
         return (
-            f"Classified {len(output)} messages ({spam_count} SPAM)."
+            f"Analyzed {total} messages ({spam_count} SPAM)."
             if is_en
-            else f"Đã phân loại {len(output)} tin nhắn ({spam_count} SPAM)."
+            else f"Đã kiểm tra {total} thư ({spam_count} thư rác)."
         )
     if action == "blacklist_list" and isinstance(output, dict):
         return (
@@ -63,7 +64,7 @@ def _summarize(action: str, output: Any, lang: str) -> str:
         )
     if action == "stats":
         return (
-            "Retrieved Spam Guard model and blacklist statistics."
+            "Retrieved ML model and blacklist statistics."
             if is_en
             else "Đã lấy thống kê mô hình ML và blacklist."
         )
@@ -122,30 +123,34 @@ async def execute_action(ctx: RequestContext) -> None:
                 body=str(msg_body),
                 auto_blacklist=bool(input_data.get("autoBlacklist", True)),
             )
-            canonical_action = "classify"
-        elif action == "batch_classify":
+            canonical = "classify"
+        elif action in ("batch_classify", "batch"):
             output = svc.batch_classify(
                 input_data.get("messages", []),
                 auto_blacklist=bool(input_data.get("autoBlacklist", False)),
             )
+            canonical = "batch_classify"
         elif action == "blacklist_list":
             output = svc.list_blacklist(
                 kind=str(input_data.get("kind", "all")),
                 query=str(input_data.get("q", "")),
                 limit=int(input_data.get("limit", 50)),
             )
+            canonical = action
         elif action == "blacklist_add":
             output = svc.add_blacklist(
                 str(input_data.get("value", "")),
                 reason=str(input_data.get("reason", "Added via /v1/execute")),
                 source="v1-execute",
             )
+            canonical = action
         elif action == "blacklist_remove":
             output = svc.remove_blacklist(str(input_data.get("value", "")))
+            canonical = action
         elif action == "stats":
             output = svc.get_stats()
+            canonical = action
         else:
-            canonical_action = action
             msg = (
                 "Unsupported action. Use one of: classify, batch_classify, "
                 "blacklist_list, blacklist_add, blacklist_remove, stats."
@@ -168,11 +173,7 @@ async def execute_action(ctx: RequestContext) -> None:
             200,
             {
                 "status": "ok",
-                "summary": _summarize(
-                    canonical_action if action in ("classify", "check", "spam_check") else action,
-                    output,
-                    ctx.language,
-                ),
+                "summary": _summarize(canonical, output, ctx.language),
                 "action": action,
                 "signatureVerified": bool(ctx.state.get("signature_verified")),
                 "output": output,

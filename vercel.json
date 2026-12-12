@@ -5,13 +5,11 @@
     { "source": "/v1/execute", "destination": "/api?route=execute" },
     { "source": "/ui", "destination": "/api?route=ui" },
     { "source": "/ui/", "destination": "/api?route=ui" },
-    { "source": "/ui/oauth/callback", "destination": "/api?route=ui-oauth-callback" },
-    { "source": "/oauth/callback", "destination": "/api?route=oauth-callback" },
     { "source": "/ui/api/session", "destination": "/api?route=ui-session" },
     { "source": "/ui/api/classify", "destination": "/api?route=ui-classify" },
+    { "source": "/ui/api/batch", "destination": "/api?route=ui-batch" },
     { "source": "/ui/api/demo", "destination": "/api?route=ui-demo" },
     { "source": "/ui/api/stats", "destination": "/api?route=ui-stats" },
-    { "source": "/ui/api/blacklist", "destination": "/api?route=ui-blacklist" },
-    { "source": "/ui/api/oauth-exchange", "destination": "/api?route=ui-oauth-exchange" }
+    { "source": "/ui/api/blacklist", "destination": "/api?route=ui-blacklist" }
   ]
 }

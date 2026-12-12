@@ -12,8 +12,16 @@ if TYPE_CHECKING:
     from core.classifier import SpamClassifier
 
 
+def _risk_level(score: float, is_spam: bool) -> str:
+    if is_spam or score >= 0.75:
+        return "high"
+    if score >= 0.40:
+        return "medium"
+    return "low"
+
+
 class SpamGuardService:
-    """Orchestrates classification, demo runs, stats, and blacklist operations."""
+    """Orchestrates email/message spam classification, batch checks, stats, and blacklist."""
 
     def __init__(self, classifier: SpamClassifier | None = None) -> None:
         self._classifier: SpamClassifier | None = classifier
@@ -40,7 +48,9 @@ class SpamGuardService:
         clean_subject = str(subject or "").strip()
         clean_body = str(body or "").strip()
         if not clean_sender and not clean_subject and not clean_body:
-            raise ValueError("Cần nhập ít nhất email người gửi, tiêu đề hoặc nội dung.")
+            raise ValueError(
+                "Cần nhập ít nhất địa chỉ người gửi, tiêu đề hoặc nội dung thư."
+            )
         with self._lock:
             result = self.classifier.classify(
                 sender=clean_sender,
@@ -48,33 +58,57 @@ class SpamGuardService:
                 body=clean_body,
                 auto_blacklist=bool(auto_blacklist),
             )
-            return asdict(result)
+            payload = asdict(result)
+            payload["verdict"] = "SPAM" if result.is_spam else "HAM"
+            payload["risk_level"] = _risk_level(result.risk_score, result.is_spam)
+            return payload
 
     def batch_classify(
         self,
         messages: list[dict[str, Any]],
         *,
         auto_blacklist: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         if not isinstance(messages, list) or not messages:
-            raise ValueError("messages phải là mảng không rỗng.")
+            raise ValueError("Danh sách messages phải là mảng không rỗng.")
         if len(messages) > 50:
-            raise ValueError("Tối đa 50 tin nhắn mỗi lần phân loại hàng loạt.")
-        results: list[dict[str, Any]] = []
-        for item in messages:
-            if not isinstance(item, dict):
+            raise ValueError("Tối đa 50 thư mỗi lần kiểm tra hàng loạt.")
+
+        items: list[dict[str, Any]] = []
+        for entry in messages:
+            if not isinstance(entry, dict):
                 continue
-            results.append(
+            sender = (
+                entry.get("sender")
+                or entry.get("email")
+                or entry.get("from")
+                or ""
+            )
+            subject = entry.get("subject") or entry.get("title") or ""
+            body = (
+                entry.get("body")
+                or entry.get("text")
+                or entry.get("content")
+                or entry.get("message")
+                or ""
+            )
+            items.append(
                 self.classify_message(
-                    sender=str(item.get("sender", "")),
-                    subject=str(item.get("subject", "")),
-                    body=str(item.get("body", "")),
-                    auto_blacklist=bool(item.get("autoBlacklist", auto_blacklist)),
+                    sender=str(sender),
+                    subject=str(subject),
+                    body=str(body),
+                    auto_blacklist=bool(entry.get("autoBlacklist", auto_blacklist)),
                 )
             )
-        return results
+        spam_count = sum(1 for it in items if it["is_spam"])
+        return {
+            "total": len(items),
+            "spamCount": spam_count,
+            "hamCount": len(items) - spam_count,
+            "items": items,
+        }
 
-    def run_demo(self, *, auto_blacklist: bool = False) -> list[dict[str, Any]]:
+    def run_demo(self, *, auto_blacklist: bool = False) -> dict[str, Any]:
         return self.batch_classify(DEMO_SAMPLES, auto_blacklist=auto_blacklist)
 
     def list_blacklist(
@@ -110,7 +144,7 @@ class SpamGuardService:
                 kind = "domain"
                 if not added and clean.lower() not in bl.domains:
                     raise ValueError(
-                        f"Không thể chặn tên miền '{clean}' (không hợp lệ hoặc thuộc nhà cung cấp công cộng)."
+                        f"Không thể chặn tên miền '{clean}' (không hợp lệ hoặc thuộc nhà cung cấp email công cộng)."
                     )
             return {
                 "value": clean.lower(),
@@ -150,6 +184,11 @@ class SpamGuardService:
                     "domains": len(bl.domains),
                 },
                 "metrics": clf.metrics,
+                "sources": [
+                    "KayT22/all_email_provider_domains",
+                    "said7388/suspicious-email-domains",
+                    "sefinek/Blacklisted-Emails",
+                ],
             }
 
 
