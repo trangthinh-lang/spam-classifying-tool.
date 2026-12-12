@@ -97,7 +97,9 @@ class SpamClassifierServiceTests(unittest.IsolatedAsyncioTestCase):
             p.stop()
         self._tmp.cleanup()
 
-    async def test_health_dev_mode_and_missing_secret_returns_503(self) -> None:
+    async def test_health_returns_200_when_unconfigured_even_with_hub_headers(
+        self,
+    ) -> None:
         for path, qs in [("/health", ""), ("/api", "route=health")]:
             with self.subTest(path=path, qs=qs):
                 status, headers, body = await _call_asgi(
@@ -111,7 +113,9 @@ class SpamClassifierServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["status"], "healthy")
                 self.assertEqual(data["service"], SERVICE_SLUG)
                 self.assertEqual(data["capabilities"], ["FORM_API", "EMBED_PROXY"])
+                self.assertFalse(data["signatureVerified"])
 
+        # When VIETOPS_SHARED_SECRET is not set yet, VietOps Hub health check still succeeds
         status, _, body = await _call_asgi(
             self.app,
             "GET",
@@ -122,8 +126,10 @@ class SpamClassifierServiceTests(unittest.IsolatedAsyncioTestCase):
                 "x-vietops-signature": "sha256=deadbeef",
             },
         )
-        self.assertEqual(status, 503)
-        self.assertEqual(json.loads(body)["reason"], "missing_shared_secret")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["status"], "healthy")
+        self.assertFalse(data["signatureVerified"])
 
     async def test_health_strict_hmac_seconds_millis_and_trimmed_secret(self) -> None:
         with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": f"  {self.secret}\n"}):

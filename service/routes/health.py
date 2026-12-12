@@ -22,31 +22,18 @@ router = Router()
 
 @router.get("/health", alias="health")
 async def get_health(ctx: RequestContext) -> None:
-    has_health_headers = bool(
-        ctx.header("x-vietops-health-check") or ctx.header("x-vietops-signature")
-    )
-    must_verify = has_health_headers or (
-        is_secret_configured() and not allow_public_health()
-    )
+    secret_configured = is_secret_configured()
+    must_verify = secret_configured and not allow_public_health()
     if must_verify:
         ok, reason = verify_health_headers_detailed(ctx.headers)
         if not ok:
-            if reason == "missing_shared_secret":
-                summary = (
-                    "Missing VIETOPS_SHARED_SECRET configuration."
-                    if ctx.language == "en"
-                    else "Thiếu cấu hình VIETOPS_SHARED_SECRET."
-                )
-                status_code = 503
-            else:
-                summary = (
-                    "Invalid health check signature."
-                    if ctx.language == "en"
-                    else "Chữ ký health check không hợp lệ."
-                )
-                status_code = 401
+            summary = (
+                "Invalid health check signature."
+                if ctx.language == "en"
+                else "Chữ ký health check không hợp lệ."
+            )
             await ctx.send_json(
-                status_code,
+                401,
                 {
                     "status": "error",
                     "summary": summary,
@@ -68,6 +55,7 @@ async def get_health(ctx: RequestContext) -> None:
             "uptimeSeconds": int(time.time() - STARTED_AT),
             "capabilities": ["FORM_API", "EMBED_PROXY"],
             "modelReady": MODEL_PATH.exists(),
+            "signatureVerified": must_verify,
             "timestamp": iso_utc_now(),
         },
     )

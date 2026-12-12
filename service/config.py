@@ -27,11 +27,16 @@ def get_service_slug() -> str:
 
 def get_configured_secret() -> str | None:
     """Return stripped VietOps shared secret from env, or None if unconfigured."""
-    raw = os.environ.get("VIETOPS_SHARED_SECRET") or os.environ.get("SHARED_SECRET")
-    if not raw:
-        return None
-    cleaned = raw.strip()
-    return cleaned or None
+    for env_key in (
+        "VIETOPS_SHARED_SECRET",
+        "SHARED_SECRET",
+        "VIETOPS_HMAC_SECRET",
+        "HMAC_SECRET",
+    ):
+        raw = os.environ.get(env_key)
+        if raw and raw.strip():
+            return raw.strip()
+    return None
 
 
 def is_secret_configured() -> bool:
