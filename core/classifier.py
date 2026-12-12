@@ -1,32 +1,139 @@
-"""ML + Threat-Intelligence SPAM classifier engine."""
+"""ML + Threat-Intelligence SPAM classifier engine with zero-dependency pure-Python inference."""
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import gzip
+import json
+import math
 from pathlib import Path
 import random
+import re
 import threading
 from typing import Any
-
-import joblib
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
 
 from core.blacklist import BlacklistManager
 from core.constants import (
     EMAIL_RE,
     EXTRA_HAM_MESSAGES,
     EXTRA_SPAM_MESSAGES,
+    LITE_MODEL_PATH,
     MODEL_PATH,
     SHARED_PUBLIC_PROVIDERS,
     SUSPICIOUS_KEYWORDS_RE,
     URL_DOMAIN_RE,
 )
 from core.datasets import DatasetLoader, extract_domain, extract_email, normalize_domain
+
+_WORD_TOKEN_RE = re.compile(r"(?u)\b\w\w+\b")
+_NON_WS_RE = re.compile(r"\S+")
+
+
+class PurePythonLinearModel:
+    """Exact pure-Python inference for sklearn TfidfVectorizer + LogisticRegression."""
+
+    def __init__(
+        self,
+        *,
+        analyzer: str,
+        ngram_range: tuple[int, int],
+        sublinear_tf: bool,
+        intercept: float,
+        weights: dict[str, list[float]],
+    ) -> None:
+        self.analyzer = analyzer
+        self.ngram_range = (int(ngram_range[0]), int(ngram_range[1]))
+        self.sublinear_tf = bool(sublinear_tf)
+        self.intercept = float(intercept)
+        self.weights = weights
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PurePythonLinearModel:
+        lo, hi = data["ngram_range"]
+        return cls(
+            analyzer=str(data["analyzer"]),
+            ngram_range=(int(lo), int(hi)),
+            sublinear_tf=bool(data.get("sublinear_tf", True)),
+            intercept=float(data["intercept"]),
+            weights=data["weights"],
+        )
+
+    @classmethod
+    def from_sklearn_pipeline(cls, pipeline: Any) -> PurePythonLinearModel:
+        vec = pipeline.named_steps["tfidf"]
+        clf = pipeline.named_steps["clf"]
+        vocab = vec.vocabulary_
+        idf = vec.idf_
+        coef = clf.coef_[0]
+        weights = {
+            term: [round(float(idf[idx]), 6), round(float(coef[idx]), 6)]
+            for term, idx in vocab.items()
+        }
+        return cls(
+            analyzer=str(vec.analyzer),
+            ngram_range=(int(vec.ngram_range[0]), int(vec.ngram_range[1])),
+            sublinear_tf=bool(vec.sublinear_tf),
+            intercept=round(float(clf.intercept_[0]), 8),
+            weights=weights,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "analyzer": self.analyzer,
+            "ngram_range": [self.ngram_range[0], self.ngram_range[1]],
+            "sublinear_tf": self.sublinear_tf,
+            "intercept": self.intercept,
+            "weights": self.weights,
+        }
+
+    def predict_one_proba(self, text: str) -> float:
+        text_low = text.lower()
+        lo, hi = self.ngram_range
+        weights = self.weights
+        counts: Counter[str] = Counter()
+
+        if self.analyzer == "char_wb":
+            for word in _NON_WS_RE.findall(text_low):
+                padded = f" {word} "
+                length = len(padded)
+                for n in range(lo, hi + 1):
+                    for i in range(length - n + 1):
+                        gram = padded[i : i + n]
+                        if gram in weights:
+                            counts[gram] += 1
+        else:
+            tokens = _WORD_TOKEN_RE.findall(text_low)
+            length = len(tokens)
+            for n in range(lo, hi + 1):
+                for i in range(length - n + 1):
+                    gram = (
+                        tokens[i] if n == 1 else " ".join(tokens[i : i + n])
+                    )
+                    if gram in weights:
+                        counts[gram] += 1
+
+        norm_sq = 0.0
+        dot = 0.0
+        sublinear = self.sublinear_tf
+        for term, tf in counts.items():
+            idf_val, coef_val = weights[term]
+            tf_val = (1.0 + math.log(tf)) if sublinear else float(tf)
+            v = tf_val * idf_val
+            norm_sq += v * v
+            dot += v * coef_val
+
+        z = self.intercept + (dot / math.sqrt(norm_sq) if norm_sq > 0.0 else 0.0)
+        clamped = max(-60.0, min(60.0, z))
+        return 1.0 / (1.0 + math.exp(-clamped))
+
+    def predict_proba(self, texts: list[str]) -> list[tuple[float, float]]:
+        results: list[tuple[float, float]] = []
+        for text in texts:
+            p1 = self.predict_one_proba(text)
+            results.append((1.0 - p1, p1))
+        return results
 
 
 @dataclass
@@ -48,14 +155,16 @@ class SpamClassifier:
     def __init__(
         self,
         model_path: Path = MODEL_PATH,
+        lite_model_path: Path = LITE_MODEL_PATH,
         threshold: float = 0.60,
         blacklist: BlacklistManager | None = None,
     ) -> None:
         self.model_path = model_path
+        self.lite_model_path = lite_model_path
         self.threshold = threshold
         self._lock = threading.RLock()
-        self.domain_model: Pipeline | None = None
-        self.content_model: Pipeline | None = None
+        self.domain_model: Any = None
+        self.content_model: Any = None
         self.suspicious_domains: set[str] = set()
         self.trusted_provider_domains: set[str] = set()
         self.metrics: dict[str, Any] = {}
@@ -66,6 +175,18 @@ class SpamClassifier:
         return self.domain_model is not None and self.content_model is not None
 
     def train(self, refresh_data: bool = False, verbose: bool = True) -> dict[str, Any]:
+        # Lazy-import scikit-learn only when retraining locally
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.metrics import (
+            accuracy_score,
+            f1_score,
+            precision_score,
+            recall_score,
+        )
+        from sklearn.model_selection import train_test_split
+        from sklearn.pipeline import Pipeline
+
         with self._lock:
             loader = DatasetLoader()
             if verbose:
@@ -121,7 +242,7 @@ class SpamClassifier:
             x_dom_tr, x_dom_te, y_dom_tr, y_dom_te = train_test_split(
                 x_dom, y_dom, test_size=0.2, random_state=42, stratify=y_dom
             )
-            self.domain_model = Pipeline(
+            dom_pipe = Pipeline(
                 [
                     (
                         "tfidf",
@@ -142,8 +263,8 @@ class SpamClassifier:
                     ),
                 ]
             )
-            self.domain_model.fit(x_dom_tr, y_dom_tr)
-            dom_pred = self.domain_model.predict(x_dom_te)
+            dom_pipe.fit(x_dom_tr, y_dom_tr)
+            dom_pred = dom_pipe.predict(x_dom_te)
             dom_metrics = {
                 "train_samples": len(x_dom_tr),
                 "test_samples": len(x_dom_te),
@@ -170,7 +291,7 @@ class SpamClassifier:
             x_msg_tr, x_msg_te, y_msg_tr, y_msg_te = train_test_split(
                 x_msg, y_msg, test_size=0.2, random_state=42, stratify=y_msg
             )
-            self.content_model = Pipeline(
+            msg_pipe = Pipeline(
                 [
                     (
                         "tfidf",
@@ -191,8 +312,8 @@ class SpamClassifier:
                     ),
                 ]
             )
-            self.content_model.fit(x_msg_tr, y_msg_tr)
-            msg_pred = self.content_model.predict(x_msg_te)
+            msg_pipe.fit(x_msg_tr, y_msg_tr)
+            msg_pred = msg_pipe.predict(x_msg_te)
             msg_metrics = {
                 "train_samples": len(x_msg_tr),
                 "test_samples": len(x_msg_te),
@@ -206,9 +327,11 @@ class SpamClassifier:
                 "f1": round(float(f1_score(y_msg_te, msg_pred, zero_division=0)), 4),
             }
 
-            self.domain_model.fit(x_dom, y_dom)
-            self.content_model.fit(x_msg, y_msg)
+            dom_pipe.fit(x_dom, y_dom)
+            msg_pipe.fit(x_msg, y_msg)
 
+            self.domain_model = dom_pipe
+            self.content_model = msg_pipe
             self.metrics = {
                 "trained_at": datetime.now(timezone.utc).isoformat(),
                 "domain_model": dom_metrics,
@@ -222,23 +345,70 @@ class SpamClassifier:
 
     def save(self) -> None:
         with self._lock:
-            self.model_path.parent.mkdir(parents=True, exist_ok=True)
-            joblib.dump(
-                {
-                    "domain_model": self.domain_model,
-                    "content_model": self.content_model,
-                    "suspicious_domains": self.suspicious_domains,
-                    "trusted_provider_domains": self.trusted_provider_domains,
-                    "metrics": self.metrics,
-                },
-                self.model_path,
-                compress=3,
+            self.lite_model_path.parent.mkdir(parents=True, exist_ok=True)
+            dom_lite = (
+                self.domain_model
+                if isinstance(self.domain_model, PurePythonLinearModel)
+                else PurePythonLinearModel.from_sklearn_pipeline(self.domain_model)
             )
+            msg_lite = (
+                self.content_model
+                if isinstance(self.content_model, PurePythonLinearModel)
+                else PurePythonLinearModel.from_sklearn_pipeline(self.content_model)
+            )
+            lite_payload = {
+                "domain_model": dom_lite.to_dict(),
+                "content_model": msg_lite.to_dict(),
+                "suspicious_domains": sorted(self.suspicious_domains),
+                "trusted_provider_domains": sorted(self.trusted_provider_domains),
+                "metrics": self.metrics,
+            }
+            encoded = json.dumps(
+                lite_payload, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+            with gzip.open(self.lite_model_path, "wb", compresslevel=9) as fh:
+                fh.write(encoded)
+
+            try:
+                import joblib
+
+                self.model_path.parent.mkdir(parents=True, exist_ok=True)
+                joblib.dump(
+                    {
+                        "domain_model": self.domain_model,
+                        "content_model": self.content_model,
+                        "suspicious_domains": self.suspicious_domains,
+                        "trusted_provider_domains": self.trusted_provider_domains,
+                        "metrics": self.metrics,
+                    },
+                    self.model_path,
+                    compress=3,
+                )
+            except ImportError:
+                pass
 
     def load(self) -> bool:
         with self._lock:
+            if self.lite_model_path.exists():
+                with gzip.open(self.lite_model_path, "rb") as fh:
+                    bundle = json.loads(fh.read().decode("utf-8"))
+                self.domain_model = PurePythonLinearModel.from_dict(
+                    bundle["domain_model"]
+                )
+                self.content_model = PurePythonLinearModel.from_dict(
+                    bundle["content_model"]
+                )
+                self.suspicious_domains = set(bundle.get("suspicious_domains", []))
+                self.trusted_provider_domains = set(
+                    bundle.get("trusted_provider_domains", [])
+                )
+                self.metrics = bundle.get("metrics", {})
+                return True
+
             if not self.model_path.exists():
                 return False
+            import joblib
+
             bundle = joblib.load(self.model_path)
             self.domain_model = bundle["domain_model"]
             self.content_model = bundle["content_model"]

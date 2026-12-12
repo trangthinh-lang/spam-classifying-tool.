@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from core.constants import MODEL_PATH
+from core.constants import LITE_MODEL_PATH, MODEL_PATH
 from service.config import (
     SERVICE_VERSION,
     STARTED_AT,
@@ -54,7 +54,7 @@ async def get_health(ctx: RequestContext) -> None:
             "version": SERVICE_VERSION,
             "uptimeSeconds": int(time.time() - STARTED_AT),
             "capabilities": ["FORM_API", "EMBED_PROXY"],
-            "modelReady": MODEL_PATH.exists(),
+            "modelReady": LITE_MODEL_PATH.exists() or MODEL_PATH.exists(),
             "signatureVerified": must_verify,
             "timestamp": iso_utc_now(),
         },

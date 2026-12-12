@@ -10,6 +10,7 @@ DATA_DIR = BASE_DIR / "data"
 CACHE_DIR = DATA_DIR / "cache"
 MAILS_CACHE_DIR = CACHE_DIR / "sefinek_mails"
 MODEL_PATH = DATA_DIR / "spam_model.joblib"
+LITE_MODEL_PATH = DATA_DIR / "spam_model.json.gz"
 BLACKLIST_JSON = DATA_DIR / "blacklist.json"
 BLACKLIST_TXT = DATA_DIR / "blacklist.txt"
 

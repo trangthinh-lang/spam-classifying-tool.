@@ -1,13 +1,14 @@
 """Core SPAM classification & blacklist engine."""
 
 from core.blacklist import BlacklistEntry, BlacklistManager
-from core.classifier import ClassificationResult, SpamClassifier
+from core.classifier import ClassificationResult, PurePythonLinearModel, SpamClassifier
 from core.constants import (
     BLACKLIST_JSON,
     BLACKLIST_TXT,
     CACHE_DIR,
     DATA_DIR,
     DEMO_SAMPLES,
+    LITE_MODEL_PATH,
     MODEL_PATH,
     SHARED_PUBLIC_PROVIDERS,
 )
@@ -29,8 +30,10 @@ __all__ = [
     "DATA_DIR",
     "DEMO_SAMPLES",
     "DatasetLoader",
+    "LITE_MODEL_PATH",
     "LoadedDatasets",
     "MODEL_PATH",
+    "PurePythonLinearModel",
     "SHARED_PUBLIC_PROVIDERS",
     "SpamClassifier",
     "extract_domain",

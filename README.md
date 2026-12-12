@@ -50,12 +50,14 @@ Kết hợp 5 lớp phân tích: tra cứu Blacklist cục bộ, tra cứu CSDL 
 ## Chạy cục bộ
 
 ```bash
-pip install -r requirements.txt
-
-# Khởi động web app cục bộ (mặc định http://localhost:4102/ui)
+# Chạy web app cục bộ ngay bằng Python thuần (không cần cài thư viện ngoài!)
 python server.py
 # hoặc qua CLI:
 python code.py serve --port 4102
+
+# Nếu cần huấn luyện lại mô hình ML cục bộ:
+pip install -r requirements-train.txt
+python code.py train
 ```
 
 Các lệnh CLI:
